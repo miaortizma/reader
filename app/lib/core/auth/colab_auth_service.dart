@@ -112,6 +112,13 @@ class ColabAuthService implements AuthTokenProvider {
   static const _kCredentialsKey = 'reader_colab_credentials_v1';
   static const _kConfigKey = 'reader_colab_auth_config_v1';
 
+  /// Compile-time OAuth configuration injected via `--dart-define` in CI / dev builds.
+  static const ColabAuthConfig compileTimeDefaults = ColabAuthConfig(
+    clientId: String.fromEnvironment('COLAB_OAUTH_CLIENT_ID'),
+    redirectUrl: String.fromEnvironment('COLAB_OAUTH_REDIRECT_URL'),
+    quotaProject: String.fromEnvironment('COLAB_QUOTA_PROJECT'),
+  );
+
   final FlutterAppAuth _appAuth;
   final FlutterSecureStorage _storage;
   final http.Client _httpClient;
@@ -123,35 +130,51 @@ class ColabAuthService implements AuthTokenProvider {
     if (_cachedConfig != null) return _cachedConfig!;
     final raw = await _storage.read(key: _kConfigKey);
     if (raw != null && raw.isNotEmpty) {
-      final map = jsonDecode(raw) as Map<String, dynamic>;
-      _cachedConfig = ColabAuthConfig(
-        clientId: map['clientId'] as String? ?? '',
-        redirectUrl: map['redirectUrl'] as String? ?? '',
-        quotaProject: map['quotaProject'] as String? ?? '',
-      );
-      return _cachedConfig!;
+      try {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        final savedClientId = (map['clientId'] as String? ?? '').trim();
+        final savedRedirect = (map['redirectUrl'] as String? ?? '').trim();
+        final savedQuota = (map['quotaProject'] as String? ?? '').trim();
+        _cachedConfig = ColabAuthConfig(
+          clientId: savedClientId.isNotEmpty
+              ? savedClientId
+              : compileTimeDefaults.clientId,
+          redirectUrl: savedRedirect.isNotEmpty
+              ? savedRedirect
+              : compileTimeDefaults.redirectUrl,
+          quotaProject: savedQuota.isNotEmpty
+              ? savedQuota
+              : compileTimeDefaults.quotaProject,
+        );
+        return _cachedConfig!;
+      } catch (_) {
+        // Fall through to compile-time defaults.
+      }
     }
 
-    // Allow compile-time defaults via --dart-define for smooth local development.
-    const envClientId = String.fromEnvironment('COLAB_OAUTH_CLIENT_ID');
-    const envRedirect = String.fromEnvironment('COLAB_OAUTH_REDIRECT_URL');
-    const envQuotaProject = String.fromEnvironment('COLAB_QUOTA_PROJECT');
-    _cachedConfig = const ColabAuthConfig(
-      clientId: envClientId,
-      redirectUrl: envRedirect,
-      quotaProject: envQuotaProject,
-    );
+    _cachedConfig = compileTimeDefaults;
     return _cachedConfig!;
   }
 
   Future<void> saveConfig(ColabAuthConfig config) async {
-    _cachedConfig = config;
+    final merged = ColabAuthConfig(
+      clientId: config.clientId.trim().isNotEmpty
+          ? config.clientId.trim()
+          : compileTimeDefaults.clientId,
+      redirectUrl: config.redirectUrl.trim().isNotEmpty
+          ? config.redirectUrl.trim()
+          : compileTimeDefaults.redirectUrl,
+      quotaProject: config.quotaProject.trim().isNotEmpty
+          ? config.quotaProject.trim()
+          : compileTimeDefaults.quotaProject,
+    );
+    _cachedConfig = merged;
     await _storage.write(
       key: _kConfigKey,
       value: jsonEncode({
-        'clientId': config.clientId.trim(),
-        'redirectUrl': config.redirectUrl.trim(),
-        'quotaProject': config.quotaProject.trim(),
+        'clientId': merged.clientId,
+        'redirectUrl': merged.redirectUrl,
+        'quotaProject': merged.quotaProject,
       }),
     );
   }

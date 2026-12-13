@@ -74,10 +74,18 @@ jobs:
           if [[ -n "${COLAB_OAUTH_SCHEME_RELEASE}" ]]; then
             REDIRECT_URL="${COLAB_OAUTH_SCHEME_RELEASE}:/oauth2redirect"
           fi
-          flutter build apk --release --split-per-abi \
-            ${COLAB_OAUTH_CLIENT_ID:+--dart-define=COLAB_OAUTH_CLIENT_ID="${COLAB_OAUTH_CLIENT_ID}"} \
-            ${REDIRECT_URL:+--dart-define=COLAB_OAUTH_REDIRECT_URL="${REDIRECT_URL}"} \
-            ${COLAB_QUOTA_PROJECT:+--dart-define=COLAB_QUOTA_PROJECT="${COLAB_QUOTA_PROJECT}"}
+          ARGS=(build apk --release --split-per-abi)
+          if [[ -n "${COLAB_OAUTH_CLIENT_ID}" ]]; then
+            ARGS+=("--dart-define=COLAB_OAUTH_CLIENT_ID=${COLAB_OAUTH_CLIENT_ID}")
+          fi
+          if [[ -n "${REDIRECT_URL}" ]]; then
+            ARGS+=("--dart-define=COLAB_OAUTH_REDIRECT_URL=${REDIRECT_URL}")
+          fi
+          if [[ -n "${COLAB_QUOTA_PROJECT}" ]]; then
+            ARGS+=("--dart-define=COLAB_QUOTA_PROJECT=${COLAB_QUOTA_PROJECT}")
+          fi
+          echo "OAuth dart-defines set: client_id=$([[ -n "${COLAB_OAUTH_CLIENT_ID}" ]] && echo yes || echo no), redirect=$([[ -n "${REDIRECT_URL}" ]] && echo yes || echo no), quota_project=$([[ -n "${COLAB_QUOTA_PROJECT}" ]] && echo yes || echo no)"
+          flutter "${ARGS[@]}"
 
       - name: Publish GitHub Release with APK assets
         env:

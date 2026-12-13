@@ -62,13 +62,11 @@ class ReaderAppState extends ChangeNotifier {
 
   List<BookRecord> books = const [];
   ColabCredentials? credentials;
-  ColabAuthConfig authConfig = const ColabAuthConfig(
-    clientId: '',
-    redirectUrl: '',
-  );
+  ColabAuthConfig authConfig = ColabAuthService.compileTimeDefaults;
   List<ColabRuntime> activeOwnedRuntimes = const [];
   ConversionProgress? activeProgress;
   bool isLoading = true;
+  bool isSigningIn = false;
   bool autoShutdownGpu = true;
 
   Future<void> initialize() async {
@@ -98,6 +96,23 @@ class ReaderAppState extends ChangeNotifier {
     authConfig = await authService.loadConfig();
     credentials = await authService.loadCredentials();
     notifyListeners();
+  }
+
+  Future<ColabCredentials> signInWithGoogle() async {
+    if (isSigningIn) {
+      throw StateError('Inicio de sesión ya en progreso.');
+    }
+    isSigningIn = true;
+    notifyListeners();
+    try {
+      final creds = await authService.signInWithGoogle();
+      await refreshAuth();
+      await refreshActiveOwnedRuntimes();
+      return creds;
+    } finally {
+      isSigningIn = false;
+      notifyListeners();
+    }
   }
 
   Future<void> refreshActiveOwnedRuntimes() async {

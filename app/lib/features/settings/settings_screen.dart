@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
@@ -19,29 +20,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _testingConnection = false;
   String? _connectionReport;
+  String? _authError;
+  bool _fieldsInitialized = false;
 
   @override
   void initState() {
     super.initState();
-    _syncFields();
+    widget.appState.addListener(_onAppStateChanged);
+    _syncFieldsIfNeeded();
   }
 
-  void _syncFields() {
+  void _onAppStateChanged() {
+    _syncFieldsIfNeeded();
+  }
+
+  void _syncFieldsIfNeeded() {
+    if (_fieldsInitialized) return;
     final cfg = widget.appState.authConfig;
-    _clientIdController.text = cfg.clientId;
-    _redirectUrlController.text = cfg.redirectUrl;
-    _quotaProjectController.text = cfg.quotaProject;
+    if (cfg.isOAuthConfigured || !widget.appState.isLoading) {
+      _clientIdController.text = cfg.clientId;
+      _redirectUrlController.text = cfg.redirectUrl;
+      _quotaProjectController.text = cfg.quotaProject;
+      _fieldsInitialized = true;
+    }
   }
 
   @override
   void dispose() {
+    widget.appState.removeListener(_onAppStateChanged);
     _clientIdController.dispose();
     _redirectUrlController.dispose();
     _quotaProjectController.dispose();
     super.dispose();
   }
 
-  Future<void> _saveConfig() async {
+  Future<void> _saveDevConfig() async {
     await widget.appState.authService.saveConfig(
       ColabAuthConfig(
         clientId: _clientIdController.text,
@@ -51,28 +64,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     await widget.appState.refreshAuth();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Configuración guardada.')),
-      );
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(content: Text('Configuración de desarrollo guardada.')),
+        );
     }
   }
 
   Future<void> _signInWithGoogle() async {
-    await _saveConfig();
+    setState(() => _authError = null);
     try {
-      await widget.appState.authService.signInWithGoogle();
-      await widget.appState.refreshAuth();
-      await widget.appState.refreshActiveOwnedRuntimes();
+      await widget.appState.signInWithGoogle();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Conectado a Google Colab.')),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(content: Text('Conectado a Google Colab.')),
+          );
       }
     } catch (e) {
+      final message = e.toString().toLowerCase().contains('cancel')
+          ? 'Inicio de sesión cancelado.'
+          : 'No se pudo conectar con Google: $e';
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error OAuth: $e')),
-        );
+        setState(() => _authError = message);
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }
@@ -113,10 +132,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (ok == true && tokenController.text.trim().isNotEmpty) {
-      await _saveConfig();
       await widget.appState.authService.saveManualToken(
         accessToken: tokenController.text,
-        quotaProject: _quotaProjectController.text,
+        quotaProject: _quotaProjectController.text.trim().isNotEmpty
+            ? _quotaProjectController.text
+            : widget.appState.authConfig.quotaProject,
       );
       await widget.appState.refreshAuth();
     }
@@ -153,7 +173,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       listenable: widget.appState,
       builder: (context, _) {
         final creds = widget.appState.credentials;
+        final isSigningIn = widget.appState.isSigningIn;
         final activeRuntimes = widget.appState.activeOwnedRuntimes;
+        final colorScheme = Theme.of(context).colorScheme;
 
         return Scaffold(
           appBar: AppBar(title: const Text('Ajustes de Google Colab')),
@@ -166,111 +188,101 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Estado de Sesión',
-                        style: Theme.of(context).textTheme.titleMedium,
+                      Row(
+                        children: [
+                          Icon(
+                            creds == null
+                                ? Icons.cloud_off_outlined
+                                : Icons.check_circle_outline,
+                            color: creds == null
+                                ? colorScheme.outline
+                                : colorScheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Google Colab',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 8),
                       Text(
                         creds == null
-                            ? 'Desconectado'
+                            ? 'Conecta tu cuenta de Google para convertir tus PDFs a audio offline usando tu propia GPU de Google Colab (Free, Pro o Pro+).'
                             : 'Conectado: ${creds.email ?? (creds.isManualToken ? "Token manual (Dev)" : "Cuenta Google")}',
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          FilledButton.icon(
-                            onPressed: _signInWithGoogle,
-                            icon: const Icon(Icons.login),
-                            label: const Text('Conectar con Google'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: _showManualTokenDialog,
-                            icon: const Icon(Icons.key),
-                            label: const Text('Token Dev'),
-                          ),
-                          if (creds != null)
+                          if (creds == null)
+                            FilledButton.icon(
+                              onPressed: isSigningIn ? null : _signInWithGoogle,
+                              icon: isSigningIn
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.login),
+                              label: Text(
+                                isSigningIn
+                                    ? 'Conectando...'
+                                    : 'Conectar con Google',
+                              ),
+                            )
+                          else ...[
+                            FilledButton.tonalIcon(
+                              onPressed: _testingConnection
+                                  ? null
+                                  : _testColabConnection,
+                              icon: _testingConnection
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.cloud_done_outlined),
+                              label: const Text('Probar conexión'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: isSigningIn ? null : _signInWithGoogle,
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('Cambiar cuenta'),
+                            ),
                             TextButton(
                               onPressed: () async {
                                 await widget.appState.authService.signOut();
                                 await widget.appState.refreshAuth();
+                                if (mounted) {
+                                  setState(() {
+                                    _connectionReport = null;
+                                    _authError = null;
+                                  });
+                                }
                               },
                               child: const Text('Cerrar sesión'),
                             ),
+                          ],
                         ],
                       ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Credenciales GCP / OAuth Android',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Ver docs/SETUP_COLAB_OAUTH.md para obtener tu Client ID y habilitar colaboratory.googleapis.com (gratis).',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _clientIdController,
-                        decoration: const InputDecoration(
-                          labelText: 'Android OAuth Client ID',
-                          hintText: '123456-xxxx.apps.googleusercontent.com',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: _redirectUrlController,
-                        decoration: const InputDecoration(
-                          labelText: 'Redirect URL (Client ID invertido)',
-                          hintText: 'com.googleusercontent.apps.123456-xxxx:/oauth2redirect',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: _quotaProjectController,
-                        decoration: const InputDecoration(
-                          labelText: 'GCP Quota Project ID',
-                          hintText: 'mi-proyecto-colab',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          FilledButton.tonal(
-                            onPressed: _saveConfig,
-                            child: const Text('Guardar'),
+                      if (_authError != null) ...[
+                        const SizedBox(height: 12),
+                        SelectableText(
+                          _authError!,
+                          style: TextStyle(
+                            color: colorScheme.error,
+                            fontSize: 13,
                           ),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            onPressed: _testingConnection
-                                ? null
-                                : _testColabConnection,
-                            icon: _testingConnection
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(strokeWidth: 2),
-                                  )
-                                : const Icon(Icons.cloud_done_outlined),
-                            label: const Text('Probar MCP'),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                       if (_connectionReport != null) ...[
                         const SizedBox(height: 12),
                         SelectableText(_connectionReport!),
@@ -309,10 +321,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(height: 8),
                         FilledButton.icon(
                           style: FilledButton.styleFrom(
-                            backgroundColor:
-                                Theme.of(context).colorScheme.error,
-                            foregroundColor:
-                                Theme.of(context).colorScheme.onError,
+                            backgroundColor: colorScheme.error,
+                            foregroundColor: colorScheme.onError,
                           ),
                           onPressed: () async {
                             final count = await widget.appState
@@ -333,6 +343,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+              if (kDebugMode) ...[
+                const SizedBox(height: 12),
+                Card(
+                  child: ExpansionTile(
+                    title: const Text('Opciones de desarrollador (Debug)'),
+                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    children: [
+                      TextField(
+                        controller: _clientIdController,
+                        decoration: const InputDecoration(
+                          labelText: 'Android OAuth Client ID',
+                          hintText: '123456-xxxx.apps.googleusercontent.com',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _redirectUrlController,
+                        decoration: const InputDecoration(
+                          labelText: 'Redirect URL (Client ID invertido)',
+                          hintText:
+                              'com.googleusercontent.apps.123456-xxxx:/oauth2redirect',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _quotaProjectController,
+                        decoration: const InputDecoration(
+                          labelText: 'GCP Quota Project ID',
+                          hintText: 'mi-proyecto-colab',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.tonal(
+                            onPressed: _saveDevConfig,
+                            child: const Text('Guardar config'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _showManualTokenDialog,
+                            icon: const Icon(Icons.key),
+                            label: const Text('Token Dev'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         );

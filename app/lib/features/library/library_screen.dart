@@ -35,6 +35,69 @@ class LibraryScreen extends StatelessWidget {
           ),
           body: Column(
             children: [
+              if (!appState.isLoading && appState.credentials == null)
+                Card(
+                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.cloud_outlined,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text(
+                            'Conecta tu Google Colab para convertir PDFs a audio.',
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: appState.isSigningIn
+                              ? null
+                              : () async {
+                                  try {
+                                    await appState.signInWithGoogle();
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                        ..clearSnackBars()
+                                        ..showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'Conectado a Google Colab.',
+                                            ),
+                                          ),
+                                        );
+                                    }
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                        ..clearSnackBars()
+                                        ..showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'No se pudo conectar: $e',
+                                            ),
+                                          ),
+                                        );
+                                    }
+                                  }
+                                },
+                          child: appState.isSigningIn
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Text('Conectar'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               if (activeRuntimes.isNotEmpty)
                 MaterialBanner(
                   backgroundColor:
