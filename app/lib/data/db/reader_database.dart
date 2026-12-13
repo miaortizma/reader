@@ -1,0 +1,199 @@
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+
+import '../../core/colab/runtime_manager.dart';
+import '../models/book_models.dart';
+
+/// Local SQLite persistence for offline books, converted audio batches,
+/// playback checkpoints, and Reader-owned Colab runtime tracking.
+class ReaderDatabase implements OwnedRuntimeStore {
+  ReaderDatabase({Database? database}) : _db = database;
+
+  static const _dbName = 'reader_v1.db';
+  static const _dbVersion = 1;
+
+  Database? _db;
+
+  Future<Database> get database async {
+    if (_db != null) return _db!;
+    final dbDir = await getDatabasesPath();
+    final path = p.join(dbDir, _dbName);
+    _db = await openDatabase(
+      path,
+      version: _dbVersion,
+      onCreate: (db, version) async {
+        await _createSchema(db);
+      },
+    );
+    return _db!;
+  }
+
+  static Future<void> _createSchema(Database db) async {
+    await db.execute('''
+      CREATE TABLE books (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        pdf_local_path TEXT NOT NULL,
+        language TEXT NOT NULL DEFAULT 'auto',
+        tts_engine TEXT NOT NULL DEFAULT 'qwen3',
+        voice TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued',
+        total_batches INTEGER NOT NULL DEFAULT 0,
+        completed_batches INTEGER NOT NULL DEFAULT 0,
+        last_batch_index INTEGER NOT NULL DEFAULT 0,
+        last_position_ms INTEGER NOT NULL DEFAULT 0,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE audio_batches (
+        book_id TEXT NOT NULL,
+        batch_index INTEGER NOT NULL,
+        chapter_index INTEGER NOT NULL,
+        chapter_title TEXT NOT NULL,
+        local_audio_path TEXT,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        preview_text TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (book_id, batch_index),
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE owned_runtimes (
+        runtime_name TEXT PRIMARY KEY,
+        accelerator TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> upsertBook(BookRecord book) async {
+    final db = await database;
+    await db.insert(
+      'books',
+      book.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<BookRecord>> listBooks() async {
+    final db = await database;
+    final rows = await db.query('books', orderBy: 'updated_at DESC');
+    return rows.map(BookRecord.fromMap).toList();
+  }
+
+  Future<BookRecord?> getBook(String bookId) async {
+    final db = await database;
+    final rows = await db.query('books', where: 'id = ?', whereArgs: [bookId]);
+    if (rows.isEmpty) return null;
+    return BookRecord.fromMap(rows.first);
+  }
+
+  Future<void> deleteBook(String bookId) async {
+    final db = await database;
+    await db.delete('audio_batches', where: 'book_id = ?', whereArgs: [bookId]);
+    await db.delete('books', where: 'id = ?', whereArgs: [bookId]);
+  }
+
+  Future<void> updatePlaybackPosition(
+    String bookId, {
+    required int batchIndex,
+    required int positionMs,
+  }) async {
+    final db = await database;
+    await db.update(
+      'books',
+      {
+        'last_batch_index': batchIndex,
+        'last_position_ms': positionMs,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
+  Future<void> upsertBatches(List<AudioBatchRecord> batches) async {
+    final db = await database;
+    final batch = db.batch();
+    for (final item in batches) {
+      batch.insert(
+        'audio_batches',
+        item.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<List<AudioBatchRecord>> listBatchesForBook(String bookId) async {
+    final db = await database;
+    final rows = await db.query(
+      'audio_batches',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      orderBy: 'batch_index ASC',
+    );
+    return rows.map(AudioBatchRecord.fromMap).toList();
+  }
+
+  Future<void> markBatchCompleted({
+    required String bookId,
+    required int batchIndex,
+    required String localAudioPath,
+    required double durationSec,
+  }) async {
+    final db = await database;
+    await db.update(
+      'audio_batches',
+      {
+        'local_audio_path': localAudioPath,
+        'duration_sec': durationSec,
+        'status': 'done',
+      },
+      where: 'book_id = ? AND batch_index = ?',
+      whereArgs: [bookId, batchIndex],
+    );
+  }
+
+  // --- OwnedRuntimeStore implementation ---
+
+  @override
+  Future<Set<String>> getOwnedRuntimeNames() async {
+    final db = await database;
+    final rows = await db.query('owned_runtimes', columns: ['runtime_name']);
+    return rows.map((r) => r['runtime_name'] as String).toSet();
+  }
+
+  @override
+  Future<void> markRuntimeOwned(
+    String runtimeName, {
+    String? accelerator,
+  }) async {
+    final db = await database;
+    await db.insert(
+      'owned_runtimes',
+      {
+        'runtime_name': runtimeName,
+        'accelerator': accelerator,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  @override
+  Future<void> removeOwnedRuntime(String runtimeName) async {
+    final db = await database;
+    await db.delete(
+      'owned_runtimes',
+      where: 'runtime_name = ?',
+      whereArgs: [runtimeName],
+    );
+  }
+}

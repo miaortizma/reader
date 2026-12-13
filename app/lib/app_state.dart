@@ -1,0 +1,187 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import 'core/auth/colab_auth_service.dart';
+import 'core/colab/colab_models.dart';
+import 'core/colab/mcp_client.dart';
+import 'core/colab/runtime_manager.dart';
+import 'data/db/reader_database.dart';
+import 'data/models/book_models.dart';
+import 'services/audio_player_service.dart';
+import 'services/conversion_service.dart';
+
+class ReaderAppState extends ChangeNotifier {
+  ReaderAppState({
+    ReaderDatabase? db,
+    ColabAuthService? authService,
+    ColabMcpClient? mcpClient,
+    ColabRuntimeManager? runtimeManager,
+    ConversionService? conversionService,
+    AudioPlayerService? playerService,
+  }) {
+    this.db = db ?? ReaderDatabase();
+    this.authService = authService ?? ColabAuthService();
+    this.mcpClient =
+        mcpClient ?? ColabMcpClient(authProvider: this.authService);
+    this.runtimeManager =
+        runtimeManager ??
+        ColabRuntimeManager(
+          mcpClient: this.mcpClient,
+          ownedStore: this.db,
+        );
+    this.conversionService =
+        conversionService ??
+        ConversionService(
+          db: this.db,
+          mcpClient: this.mcpClient,
+          runtimeManager: this.runtimeManager,
+        );
+    this.playerService =
+        playerService ?? AudioPlayerService(db: this.db);
+
+    _progressSub = this.conversionService.progressStream.listen((progress) {
+      activeProgress = progress;
+      refreshBooks();
+      notifyListeners();
+    });
+  }
+
+  late final ReaderDatabase db;
+  late final ColabAuthService authService;
+  late final ColabMcpClient mcpClient;
+  late final ColabRuntimeManager runtimeManager;
+  late final ConversionService conversionService;
+  late final AudioPlayerService playerService;
+
+  StreamSubscription<ConversionProgress>? _progressSub;
+
+  List<BookRecord> books = const [];
+  ColabCredentials? credentials;
+  ColabAuthConfig authConfig = const ColabAuthConfig(
+    clientId: '',
+    redirectUrl: '',
+  );
+  List<ColabRuntime> activeOwnedRuntimes = const [];
+  ConversionProgress? activeProgress;
+  bool isLoading = true;
+  bool autoShutdownGpu = true;
+
+  Future<void> initialize() async {
+    isLoading = true;
+    notifyListeners();
+    try {
+      authConfig = await authService.loadConfig();
+      credentials = await authService.loadCredentials();
+      books = await db.listBooks();
+      if (credentials != null) {
+        await refreshActiveOwnedRuntimes();
+      }
+    } catch (_) {
+      // Non-fatal on startup (e.g. offline mode).
+    } finally {
+      isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshBooks() async {
+    books = await db.listBooks();
+    notifyListeners();
+  }
+
+  Future<void> refreshAuth() async {
+    authConfig = await authService.loadConfig();
+    credentials = await authService.loadCredentials();
+    notifyListeners();
+  }
+
+  Future<void> refreshActiveOwnedRuntimes() async {
+    try {
+      activeOwnedRuntimes = await runtimeManager.findActiveOwnedRuntimes();
+    } catch (_) {
+      // Ignore if offline or token expired; Settings displays auth errors explicitly.
+    }
+    notifyListeners();
+  }
+
+  Future<int> shutdownAllOwnedRuntimes() async {
+    final deleted = await runtimeManager.releaseAllOwnedRuntimes();
+    activeOwnedRuntimes = const [];
+    notifyListeners();
+    return deleted;
+  }
+
+  Future<BookRecord> importPdfBook({
+    required File sourcePdf,
+    required String title,
+    required String language,
+    required TtsEngineOption engine,
+    String voice = '',
+  }) async {
+    final bookId = const Uuid().v4();
+    final docsDir = await getApplicationDocumentsDirectory();
+    final bookDir = Directory(p.join(docsDir.path, 'books', bookId));
+    await bookDir.create(recursive: true);
+
+    final copiedPdf = await sourcePdf.copy(p.join(bookDir.path, 'source.pdf'));
+    final now = DateTime.now().toUtc();
+    final record = BookRecord(
+      id: bookId,
+      title: title.trim().isEmpty
+          ? p.basenameWithoutExtension(sourcePdf.path)
+          : title.trim(),
+      pdfLocalPath: copiedPdf.path,
+      language: language,
+      ttsEngine: engine.id,
+      voice: voice.trim(),
+      status: BookStatus.queued,
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    await db.upsertBook(record);
+    await refreshBooks();
+    return record;
+  }
+
+  Future<void> startConversion(BookRecord book) async {
+    try {
+      await conversionService.convertBook(
+        book,
+        autoDeleteRuntimeWhenDone: autoShutdownGpu,
+      );
+    } finally {
+      await refreshBooks();
+      await refreshActiveOwnedRuntimes();
+    }
+  }
+
+  void cancelActiveConversion() {
+    conversionService.requestCancel();
+    notifyListeners();
+  }
+
+  Future<void> deleteBook(BookRecord book) async {
+    await db.deleteBook(book.id);
+    try {
+      final bookDir = File(book.pdfLocalPath).parent;
+      if (await bookDir.exists()) {
+        await bookDir.delete(recursive: true);
+      }
+    } catch (_) {}
+    await refreshBooks();
+  }
+
+  @override
+  void dispose() {
+    _progressSub?.cancel();
+    conversionService.dispose();
+    playerService.dispose();
+    super.dispose();
+  }
+}

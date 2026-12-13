@@ -1,0 +1,17 @@
+# Secrets & Android signing keys
+**/key.properties
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+
+# Python caches
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# OS / IDE
+.DS_Store
+.idea/

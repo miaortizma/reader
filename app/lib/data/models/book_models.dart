@@ -1,0 +1,227 @@
+enum TtsEngineOption {
+  qwen3(
+    id: 'qwen3',
+    label: 'Qwen3-TTS 0.6B',
+    subtitle: 'Recomendado para español y multilingüe (Apache 2.0)',
+    defaultVoiceEs: 'Serena',
+    defaultVoiceEn: 'Ryan',
+    pipPackages: ['qwen-tts', 'soundfile'],
+  ),
+  kokoro(
+    id: 'kokoro',
+    label: 'Kokoro-82M',
+    subtitle: 'Ultra-rápido en T4, excelente en inglés (Apache 2.0)',
+    defaultVoiceEs: 'ef_dora',
+    defaultVoiceEn: 'af_heart',
+    pipPackages: ['kokoro>=0.9.4', 'soundfile'],
+  ),
+  chatterbox(
+    id: 'chatterbox',
+    label: 'Chatterbox Multilingual',
+    subtitle: 'Expresivo, 23 idiomas incluyendo español (MIT)',
+    defaultVoiceEs: '',
+    defaultVoiceEn: '',
+    pipPackages: ['chatterbox-tts', 'soundfile'],
+  );
+
+  const TtsEngineOption({
+    required this.id,
+    required this.label,
+    required this.subtitle,
+    required this.defaultVoiceEs,
+    required this.defaultVoiceEn,
+    required this.pipPackages,
+  });
+
+  final String id;
+  final String label;
+  final String subtitle;
+  final String defaultVoiceEs;
+  final String defaultVoiceEn;
+  final List<String> pipPackages;
+
+  String defaultVoiceFor(String language) =>
+      language.toLowerCase().startsWith('en') ? defaultVoiceEn : defaultVoiceEs;
+
+  static TtsEngineOption fromId(String id) {
+    return TtsEngineOption.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => TtsEngineOption.qwen3,
+    );
+  }
+}
+
+enum BookStatus {
+  queued,
+  preparing,
+  converting,
+  ready,
+  paused,
+  error;
+
+  static BookStatus fromName(String value) {
+    return BookStatus.values.firstWhere(
+      (s) => s.name == value,
+      orElse: () => BookStatus.queued,
+    );
+  }
+}
+
+class BookRecord {
+  const BookRecord({
+    required this.id,
+    required this.title,
+    required this.pdfLocalPath,
+    required this.language,
+    required this.ttsEngine,
+    required this.voice,
+    required this.status,
+    this.totalBatches = 0,
+    this.completedBatches = 0,
+    this.lastBatchIndex = 0,
+    this.lastPositionMs = 0,
+    this.errorMessage,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String title;
+  final String pdfLocalPath;
+  final String language;
+  final String ttsEngine;
+  final String voice;
+  final BookStatus status;
+  final int totalBatches;
+  final int completedBatches;
+  final int lastBatchIndex;
+  final int lastPositionMs;
+  final String? errorMessage;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  double get progress =>
+      totalBatches <= 0 ? 0.0 : (completedBatches / totalBatches).clamp(0.0, 1.0);
+
+  bool get hasPlayableAudio => completedBatches > 0;
+
+  BookRecord copyWith({
+    String? title,
+    String? language,
+    String? ttsEngine,
+    String? voice,
+    BookStatus? status,
+    int? totalBatches,
+    int? completedBatches,
+    int? lastBatchIndex,
+    int? lastPositionMs,
+    String? errorMessage,
+    bool clearError = false,
+    DateTime? updatedAt,
+  }) {
+    return BookRecord(
+      id: id,
+      title: title ?? this.title,
+      pdfLocalPath: pdfLocalPath,
+      language: language ?? this.language,
+      ttsEngine: ttsEngine ?? this.ttsEngine,
+      voice: voice ?? this.voice,
+      status: status ?? this.status,
+      totalBatches: totalBatches ?? this.totalBatches,
+      completedBatches: completedBatches ?? this.completedBatches,
+      lastBatchIndex: lastBatchIndex ?? this.lastBatchIndex,
+      lastPositionMs: lastPositionMs ?? this.lastPositionMs,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? DateTime.now().toUtc(),
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+    'id': id,
+    'title': title,
+    'pdf_local_path': pdfLocalPath,
+    'language': language,
+    'tts_engine': ttsEngine,
+    'voice': voice,
+    'status': status.name,
+    'total_batches': totalBatches,
+    'completed_batches': completedBatches,
+    'last_batch_index': lastBatchIndex,
+    'last_position_ms': lastPositionMs,
+    'error_message': errorMessage,
+    'created_at': createdAt.toUtc().toIso8601String(),
+    'updated_at': updatedAt.toUtc().toIso8601String(),
+  };
+
+  factory BookRecord.fromMap(Map<String, Object?> map) {
+    return BookRecord(
+      id: map['id'] as String,
+      title: map['title'] as String,
+      pdfLocalPath: map['pdf_local_path'] as String,
+      language: map['language'] as String? ?? 'auto',
+      ttsEngine: map['tts_engine'] as String? ?? 'qwen3',
+      voice: map['voice'] as String? ?? '',
+      status: BookStatus.fromName(map['status'] as String? ?? 'queued'),
+      totalBatches: (map['total_batches'] as int?) ?? 0,
+      completedBatches: (map['completed_batches'] as int?) ?? 0,
+      lastBatchIndex: (map['last_batch_index'] as int?) ?? 0,
+      lastPositionMs: (map['last_position_ms'] as int?) ?? 0,
+      errorMessage: map['error_message'] as String?,
+      createdAt:
+          DateTime.tryParse(map['created_at'] as String? ?? '') ??
+          DateTime.now().toUtc(),
+      updatedAt:
+          DateTime.tryParse(map['updated_at'] as String? ?? '') ??
+          DateTime.now().toUtc(),
+    );
+  }
+}
+
+class AudioBatchRecord {
+  const AudioBatchRecord({
+    required this.bookId,
+    required this.batchIndex,
+    required this.chapterIndex,
+    required this.chapterTitle,
+    this.localAudioPath,
+    this.durationSec = 0.0,
+    this.status = 'pending',
+    this.previewText = '',
+  });
+
+  final String bookId;
+  final int batchIndex;
+  final int chapterIndex;
+  final String chapterTitle;
+  final String? localAudioPath;
+  final double durationSec;
+  final String status;
+  final String previewText;
+
+  bool get isDone => status == 'done' && localAudioPath != null;
+
+  Map<String, Object?> toMap() => {
+    'book_id': bookId,
+    'batch_index': batchIndex,
+    'chapter_index': chapterIndex,
+    'chapter_title': chapterTitle,
+    'local_audio_path': localAudioPath,
+    'duration_sec': durationSec,
+    'status': status,
+    'preview_text': previewText,
+  };
+
+  factory AudioBatchRecord.fromMap(Map<String, Object?> map) {
+    return AudioBatchRecord(
+      bookId: map['book_id'] as String,
+      batchIndex: (map['batch_index'] as int?) ?? 0,
+      chapterIndex: (map['chapter_index'] as int?) ?? 0,
+      chapterTitle: map['chapter_title'] as String? ?? 'Capítulo',
+      localAudioPath: map['local_audio_path'] as String?,
+      durationSec: ((map['duration_sec'] as num?) ?? 0).toDouble(),
+      status: map['status'] as String? ?? 'pending',
+      previewText: map['preview_text'] as String? ?? '',
+    );
+  }
+}

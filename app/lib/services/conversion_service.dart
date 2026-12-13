@@ -1,0 +1,396 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../core/colab/colab_models.dart';
+import '../core/colab/file_client.dart';
+import '../core/colab/mcp_client.dart';
+import '../core/colab/runtime_manager.dart';
+import '../data/db/reader_database.dart';
+import '../data/models/book_models.dart';
+
+class ConversionProgress {
+  const ConversionProgress({
+    required this.bookId,
+    required this.stage,
+    required this.completedBatches,
+    required this.totalBatches,
+    this.runtimeName,
+    this.error,
+  });
+
+  final String bookId;
+  final String stage;
+  final int completedBatches;
+  final int totalBatches;
+  final String? runtimeName;
+  final String? error;
+
+  double get fraction =>
+      totalBatches <= 0 ? 0.0 : (completedBatches / totalBatches).clamp(0.0, 1.0);
+}
+
+/// Orchestrates end-to-end PDF -> Colab GPU TTS -> local offline `.ogg` audio batches
+/// with batch-level checkpointing, safe runtime ownership, and automatic GPU teardown.
+class ConversionService {
+  ConversionService({
+    required this._db,
+    required ColabMcpClient mcpClient,
+    required this._runtimeManager,
+    Future<String> Function(String assetPath)? assetLoader,
+    Future<Directory> Function()? docsDirProvider,
+  }) : _mcp = mcpClient,
+       _assetLoader = assetLoader ?? rootBundle.loadString,
+       _docsDirProvider = docsDirProvider ?? getApplicationDocumentsDirectory;
+
+  final ReaderDatabase _db;
+  final ColabMcpClient _mcp;
+  final ColabRuntimeManager _runtimeManager;
+  final Future<String> Function(String assetPath) _assetLoader;
+  final Future<Directory> Function() _docsDirProvider;
+
+  final _progressController = StreamController<ConversionProgress>.broadcast();
+  Stream<ConversionProgress> get progressStream => _progressController.stream;
+
+  bool _cancelRequested = false;
+  bool _isRunning = false;
+  bool get isRunning => _isRunning;
+
+  void requestCancel() {
+    _cancelRequested = true;
+  }
+
+  Future<void> convertBook(
+    BookRecord book, {
+    bool autoDeleteRuntimeWhenDone = true,
+  }) async {
+    if (_isRunning) {
+      throw StateError('Ya hay una conversión en curso.');
+    }
+    _isRunning = true;
+    _cancelRequested = false;
+
+    String? ownedRuntimeName;
+    var currentBook = book.copyWith(
+      status: BookStatus.preparing,
+      clearError: true,
+    );
+    await _db.upsertBook(currentBook);
+    _emit(currentBook, 'Aprovisionando GPU en Google Colab...');
+
+    try {
+      await _safeEnableWakelock();
+
+      // 1. Provision or reuse strictly Reader-owned GPU runtime.
+      final runtime = await _runtimeManager.acquireGpuRuntime();
+      ownedRuntimeName = runtime.name;
+      final session = _runtimeManager.sessionNameFor(runtime.name);
+      final initialConn = runtime.connectionInfo ??
+          (await _mcp.getRuntime(runtime.name)).connectionInfo;
+      if (initialConn == null) {
+        throw ColabMcpException('Colab no devolvió ConnectionInfo para el runtime.');
+      }
+
+      final fileClient = ColabFileClient(
+        initialConnectionInfo: initialConn,
+        onRefreshConnectionInfo: () async {
+          final refreshed = await _mcp.getRuntime(runtime.name);
+          if (refreshed.connectionInfo == null) {
+            throw ColabMcpException('No se pudo renovar ConnectionInfo.');
+          }
+          return refreshed.connectionInfo!;
+        },
+      );
+
+      // 2. Bootstrap Python dependencies and remote workspace once per runtime.
+      final engineOption = TtsEngineOption.fromId(currentBook.ttsEngine);
+      _emit(
+        currentBook,
+        'Preparando entorno (${engineOption.label}) en ${runtime.runtimeSpec?.accelerator ?? "GPU"}...',
+        runtimeName: ownedRuntimeName,
+      );
+      await _runBootstrap(
+        session: session,
+        bookId: currentBook.id,
+        engineOption: engineOption,
+      );
+
+      // 3. Upload worker Python scripts + PDF via streaming 6 MB chunks.
+      _emit(
+        currentBook,
+        'Subiendo PDF y scripts a Colab...',
+        runtimeName: ownedRuntimeName,
+      );
+      final pdfPreparePy =
+          await _assetLoader('assets/colab_worker/pdf_prepare.py');
+      final ttsRunnerPy =
+          await _assetLoader('assets/colab_worker/tts_runner.py');
+      await fileClient.uploadTextFile(
+        'content/reader/worker/pdf_prepare.py',
+        pdfPreparePy,
+      );
+      await fileClient.uploadTextFile(
+        'content/reader/worker/tts_runner.py',
+        ttsRunnerPy,
+      );
+
+      final remoteJobDir = 'content/reader/jobs/${currentBook.id}';
+      final remotePdfPath = '$remoteJobDir/book.pdf';
+      await fileClient.uploadBinaryFile(
+        remotePdfPath,
+        File(currentBook.pdfLocalPath),
+      );
+
+      // 4. Extract text, clean headers/footers, check for scanned PDF, and create batches.
+      _emit(
+        currentBook,
+        'Extrayendo texto y dividiendo capítulos...',
+        runtimeName: ownedRuntimeName,
+      );
+      final prepCode = '''
+import sys
+sys.path.insert(0, "/content/reader/worker")
+import pdf_prepare
+pdf_prepare.prepare_pdf_job(
+    pdf_path="/$remotePdfPath",
+    output_dir="/$remoteJobDir",
+    job_id=${jsonEncode(currentBook.id)},
+    title=${jsonEncode(currentBook.title)},
+    language=${jsonEncode(currentBook.language)},
+)
+''';
+      final prepRes = await _mcp.executeCode(session: session, code: prepCode);
+      if (prepRes.hasError) {
+        throw ColabMcpException('Error al preparar PDF: ${prepRes.errorMessage}');
+      }
+      final manifestSummary = prepRes.extractMarkedJson();
+      if (manifestSummary == null) {
+        throw ColabMcpException(
+          'No se recibió manifiesto estructurado de pdf_prepare.py.',
+        );
+      }
+      if (manifestSummary['ok'] != true) {
+        final msg = manifestSummary['message'] as String? ??
+            'No se pudo extraer texto del PDF.';
+        throw ColabMcpException(
+          msg,
+          errorCode: manifestSummary['error_code'] as String?,
+        );
+      }
+
+      final detectedLang =
+          manifestSummary['language'] as String? ?? currentBook.language;
+      final resolvedVoice = currentBook.voice.isNotEmpty
+          ? currentBook.voice
+          : engineOption.defaultVoiceFor(detectedLang);
+      final remoteBatches =
+          (manifestSummary['batches'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .toList();
+
+      // Preserve already completed local batches when resuming an interrupted book.
+      final existingBatches = await _db.listBatchesForBook(currentBook.id);
+      final existingByIndex = {
+        for (final b in existingBatches) b.batchIndex: b,
+      };
+      final mergedBatches = remoteBatches.map((raw) {
+        final idx = raw['batch_index'] as int;
+        final prev = existingByIndex[idx];
+        if (prev != null && prev.isDone && File(prev.localAudioPath!).existsSync()) {
+          return prev;
+        }
+        return AudioBatchRecord(
+          bookId: currentBook.id,
+          batchIndex: idx,
+          chapterIndex: (raw['chapter_index'] as int?) ?? 0,
+          chapterTitle: raw['chapter_title'] as String? ?? 'Capítulo',
+          previewText: raw['preview_text'] as String? ?? '',
+          status: 'pending',
+        );
+      }).toList();
+      await _db.upsertBatches(mergedBatches);
+
+      var completedCount = mergedBatches.where((b) => b.isDone).length;
+      currentBook = currentBook.copyWith(
+        language: detectedLang,
+        voice: resolvedVoice,
+        status: BookStatus.converting,
+        totalBatches: mergedBatches.length,
+        completedBatches: completedCount,
+      );
+      await _db.upsertBook(currentBook);
+
+      // 5. Synthesize pending batches one by one (progressive playback after batch 0).
+      final docsDir = await _docsDirProvider();
+      final localAudioDir = Directory(
+        p.join(docsDir.path, 'books', currentBook.id, 'audio'),
+      );
+      await localAudioDir.create(recursive: true);
+
+      for (final batch in mergedBatches) {
+        if (batch.isDone) continue;
+        if (_cancelRequested) {
+          currentBook = currentBook.copyWith(status: BookStatus.paused);
+          await _db.upsertBook(currentBook);
+          _emit(currentBook, 'Conversión pausada por el usuario.');
+          return;
+        }
+
+        _emit(
+          currentBook,
+          'Sintetizando lote ${batch.batchIndex + 1}/${mergedBatches.length} (${batch.chapterTitle})...',
+          runtimeName: ownedRuntimeName,
+        );
+
+        final synthCode = '''
+import sys
+sys.path.insert(0, "/content/reader/worker")
+import tts_runner
+tts_runner.synthesize_batch(
+    job_dir="/$remoteJobDir",
+    batch_index=${batch.batchIndex},
+    engine_name=${jsonEncode(currentBook.ttsEngine)},
+    voice=${jsonEncode(resolvedVoice)},
+    language=${jsonEncode(detectedLang)},
+)
+''';
+        final synthRes = await _mcp.executeCode(
+          session: session,
+          code: synthCode,
+        );
+        if (synthRes.hasError) {
+          throw ColabMcpException(
+            'Error sintetizando lote ${batch.batchIndex}: ${synthRes.errorMessage}',
+          );
+        }
+
+        final synthJson = synthRes.extractMarkedJson();
+        if (synthJson == null || synthJson['ok'] != true) {
+          throw ColabMcpException(
+            'Salida inesperada en lote ${batch.batchIndex}.',
+          );
+        }
+
+        final remoteAudioPath = synthJson['remote_path'] as String;
+        final durationSec = ((synthJson['duration_sec'] as num?) ?? 0).toDouble();
+        final fileName =
+            'batch_${batch.batchIndex.toString().padLeft(4, '0')}.ogg';
+        final localAudioFile = File(p.join(localAudioDir.path, fileName));
+
+        await fileClient.downloadBinaryFile(remoteAudioPath, localAudioFile);
+        await _db.markBatchCompleted(
+          bookId: currentBook.id,
+          batchIndex: batch.batchIndex,
+          localAudioPath: localAudioFile.path,
+          durationSec: durationSec,
+        );
+
+        completedCount++;
+        currentBook = currentBook.copyWith(
+          completedBatches: completedCount,
+          status: completedCount >= mergedBatches.length
+              ? BookStatus.ready
+              : BookStatus.converting,
+        );
+        await _db.upsertBook(currentBook);
+        _emit(
+          currentBook,
+          'Lote ${batch.batchIndex + 1}/${mergedBatches.length} descargado y listo offline.',
+          runtimeName: ownedRuntimeName,
+        );
+      }
+
+      currentBook = currentBook.copyWith(status: BookStatus.ready);
+      await _db.upsertBook(currentBook);
+      _emit(currentBook, '¡Audiolibro listo para escuchar offline!');
+    } catch (e) {
+      currentBook = currentBook.copyWith(
+        status: BookStatus.error,
+        errorMessage: e.toString(),
+      );
+      await _db.upsertBook(currentBook);
+      _emit(
+        currentBook,
+        'Error en conversión',
+        runtimeName: ownedRuntimeName,
+        error: e.toString(),
+      );
+      rethrow;
+    } finally {
+      if (autoDeleteRuntimeWhenDone && ownedRuntimeName != null) {
+        try {
+          await _runtimeManager.releaseOwnedRuntime(ownedRuntimeName);
+        } catch (_) {
+          // Leave owned record in SQLite so the UI kill-switch banner surfaces it.
+        }
+      }
+      await _safeDisableWakelock();
+      _isRunning = false;
+    }
+  }
+
+  Future<void> _runBootstrap({
+    required String session,
+    required String bookId,
+    required TtsEngineOption engineOption,
+  }) async {
+    final pkgs = ['pymupdf', ...engineOption.pipPackages];
+    final bootstrapCode = '''
+import os, subprocess, sys
+os.makedirs("/content/reader/worker", exist_ok=True)
+os.makedirs("/content/reader/jobs/$bookId", exist_ok=True)
+pkgs = ${jsonEncode(pkgs)}
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *pkgs])
+print("<<<READER_JSON_START>>>")
+print('{"ok": true}')
+print("<<<READER_JSON_END>>>")
+''';
+    final res = await _mcp.executeCode(session: session, code: bootstrapCode);
+    if (res.hasError) {
+      throw ColabMcpException(
+        'Error instalando dependencias en Colab: ${res.errorMessage}',
+      );
+    }
+  }
+
+  void _emit(
+    BookRecord book,
+    String stage, {
+    String? runtimeName,
+    String? error,
+  }) {
+    if (!_progressController.isClosed) {
+      _progressController.add(
+        ConversionProgress(
+          bookId: book.id,
+          stage: stage,
+          completedBatches: book.completedBatches,
+          totalBatches: book.totalBatches,
+          runtimeName: runtimeName,
+          error: error,
+        ),
+      );
+    }
+  }
+
+  Future<void> _safeEnableWakelock() async {
+    try {
+      await WakelockPlus.enable();
+    } catch (_) {}
+  }
+
+  Future<void> _safeDisableWakelock() async {
+    try {
+      await WakelockPlus.disable();
+    } catch (_) {}
+  }
+
+  void dispose() {
+    _progressController.close();
+  }
+}

@@ -1,0 +1,185 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../app_state.dart';
+import '../../data/models/book_models.dart';
+
+class UploadPdfSheet extends StatefulWidget {
+  const UploadPdfSheet({super.key, required this.appState});
+
+  final ReaderAppState appState;
+
+  @override
+  State<UploadPdfSheet> createState() => _UploadPdfSheetState();
+}
+
+class _UploadPdfSheetState extends State<UploadPdfSheet> {
+  final _titleController = TextEditingController();
+  final _voiceController = TextEditingController();
+
+  File? _selectedFile;
+  TtsEngineOption _selectedEngine = TtsEngineOption.qwen3;
+  String _selectedLanguage = 'auto';
+  bool _startImmediately = true;
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _voiceController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickPdf() async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['pdf'],
+    );
+    if (files.isEmpty || files.first.path == null) return;
+    final file = File(files.first.path!);
+    setState(() {
+      _selectedFile = file;
+      if (_titleController.text.trim().isEmpty) {
+        _titleController.text = p.basenameWithoutExtension(file.path);
+      }
+    });
+  }
+
+  Future<void> _submit() async {
+    final file = _selectedFile;
+    if (file == null) return;
+
+    setState(() => _submitting = true);
+    try {
+      final book = await widget.appState.importPdfBook(
+        sourcePdf: file,
+        title: _titleController.text,
+        language: _selectedLanguage,
+        engine: _selectedEngine,
+        voice: _voiceController.text,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(book);
+
+      if (_startImmediately) {
+        // Run asynchronously so the sheet closes immediately and Library shows live progress.
+        widget.appState.startConversion(book).catchError((Object e) {
+          debugPrint('Conversion error: $e');
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Nuevo PDF a Audiolibro',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: _submitting ? null : _pickPdf,
+              icon: const Icon(Icons.picture_as_pdf_outlined),
+              label: Text(
+                _selectedFile == null
+                    ? 'Seleccionar archivo PDF'
+                    : p.basename(_selectedFile!.path),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _titleController,
+              decoration: const InputDecoration(
+                labelText: 'Título del libro',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedLanguage,
+              decoration: const InputDecoration(
+                labelText: 'Idioma',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'auto', child: Text('Detectar automáticamente')),
+                DropdownMenuItem(value: 'es', child: Text('Español')),
+                DropdownMenuItem(value: 'en', child: Text('English')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedLanguage = v);
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<TtsEngineOption>(
+              initialValue: _selectedEngine,
+              decoration: const InputDecoration(
+                labelText: 'Motor TTS en Colab GPU',
+                border: OutlineInputBorder(),
+              ),
+              items: TtsEngineOption.values
+                  .map(
+                    (e) => DropdownMenuItem(
+                      value: e,
+                      child: Text(e.label),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedEngine = v);
+              },
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _selectedEngine.subtitle,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _voiceController,
+              decoration: InputDecoration(
+                labelText: 'Voz (opcional)',
+                hintText:
+                    'Por defecto: ${_selectedEngine.defaultVoiceFor(_selectedLanguage == 'auto' ? 'es' : _selectedLanguage)}',
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Convertir ahora en Colab GPU'),
+              value: _startImmediately,
+              onChanged: (v) => setState(() => _startImmediately = v),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: (_selectedFile == null || _submitting) ? null : _submit,
+              icon: _submitting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.graphic_eq),
+              label: Text(_startImmediately ? 'Importar y convertir' : 'Solo guardar PDF'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
