@@ -216,9 +216,9 @@ class ColabAuthService implements AuthTokenProvider {
         config.redirectUrl,
         issuer: kGoogleIssuer,
         scopes: ColabAuthConfig.scopes,
+        promptValues: const ['consent'],
         additionalParameters: const {
           'access_type': 'offline',
-          'prompt': 'consent',
         },
       ),
     );
