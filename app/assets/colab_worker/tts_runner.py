@@ -99,33 +99,53 @@ class Qwen3TTSEngine(TTSEngine):
 
 
 class KokoroEngine(TTSEngine):
-    """Kokoro-82M (Apache 2.0) — ultra-fast synthesis, ideal for English & long books."""
+    """Kokoro-82M via `kokoro-onnx` (MIT/Apache 2.0) — native Python 3.13 support, ultra-fast."""
 
-    def __init__(self, lang_code: str = "a") -> None:
-        from kokoro import KPipeline
+    _BASE_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+    _MODEL_FILE = "kokoro-v1.0.onnx"
+    _VOICES_FILE = "voices-v1.0.bin"
 
-        self._lang_code = lang_code
-        self._pipeline = KPipeline(lang_code=lang_code)
+    def __init__(self, cache_dir: str = "/content/reader/models/kokoro") -> None:
+        import urllib.request
+        from kokoro_onnx import Kokoro
+
+        os.makedirs(cache_dir, exist_ok=True)
+        model_path = os.path.join(cache_dir, self._MODEL_FILE)
+        voices_path = os.path.join(cache_dir, self._VOICES_FILE)
+        for fname, dest in ((self._MODEL_FILE, model_path), (self._VOICES_FILE, voices_path)):
+            if not os.path.exists(dest) or os.path.getsize(dest) == 0:
+                tmp = f"{dest}.part"
+                urllib.request.urlretrieve(f"{self._BASE_URL}/{fname}", tmp)
+                os.replace(tmp, dest)
+
+        self._kokoro = Kokoro(model_path, voices_path)
+        self._sample_rate = 24000
 
     @property
     def sample_rate(self) -> int:
-        return 24000
+        return self._sample_rate
 
     def synthesize_chunk(self, text: str, language: str, voice: str) -> list[float]:
-        target_code = "e" if language.lower().startswith("es") else "a"
-        if target_code != self._lang_code:
-            from kokoro import KPipeline
-
-            self._lang_code = target_code
-            self._pipeline = KPipeline(lang_code=target_code)
-
-        default_voice = "ef_dora" if target_code == "e" else "af_heart"
+        lang_map = {
+            "es": "es",
+            "en": "en-us",
+            "fr": "fr-fr",
+            "de": "de-de",
+            "pt": "pt-br",
+            "it": "it-it",
+        }
+        code = language.lower()[:2]
+        resolved_lang = lang_map.get(code, "en-us")
+        default_voice = "ef_dora" if code == "es" else "af_heart"
         resolved_voice = voice or default_voice
-        samples: list[float] = []
-        for _, _, audio in self._pipeline(text, voice=resolved_voice, speed=1.0):
-            if audio is not None:
-                samples.extend(_to_float_list(audio))
-        return samples
+        samples, sr = self._kokoro.create(
+            text,
+            voice=resolved_voice,
+            speed=1.0,
+            lang=resolved_lang,
+        )
+        self._sample_rate = int(sr)
+        return _to_float_list(samples)
 
 
 class ChatterboxEngine(TTSEngine):
@@ -176,9 +196,8 @@ def get_or_load_engine(engine_name: str, language: str = "es") -> TTSEngine:
         engine: TTSEngine = Qwen3TTSEngine("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
     elif key in ("qwen3_1.7b", "qwen3-tts-1.7b"):
         engine = Qwen3TTSEngine("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice")
-    elif key in ("kokoro", "kokoro-82m"):
-        lang_code = "e" if language.lower().startswith("es") else "a"
-        engine = KokoroEngine(lang_code=lang_code)
+    elif key in ("kokoro", "kokoro-82m", "kokoro-onnx"):
+        engine = KokoroEngine()
     elif key == "chatterbox":
         engine = ChatterboxEngine()
     elif key == "mock":

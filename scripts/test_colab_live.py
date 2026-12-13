@@ -24,8 +24,6 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
 
 MCP_URL = "https://colaboratory.googleapis.com/mcp"
 COLAB_SCOPE = "https://www.googleapis.com/auth/colaboratory"
@@ -37,11 +35,18 @@ WORKER_DIR = REPO_ROOT / "app" / "assets" / "colab_worker"
 
 
 def get_access_token(token_file: Path) -> str:
+    env_token = os.environ.get("COLAB_ACCESS_TOKEN", "").strip()
+    if env_token:
+        return env_token
+
     if not token_file.exists():
         sys.exit(
-            f"No existe {token_file}. Ejecuta primero:\n"
-            "  pip install google-colab-cli && colab --auth oauth2 sessions"
+            f"No existe {token_file} ni la variable COLAB_ACCESS_TOKEN.\n"
+            "Ejecuta: pip install google-colab-cli && colab --auth oauth2 sessions"
         )
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+
     creds = Credentials.from_authorized_user_file(str(token_file))
     if COLAB_SCOPE not in (creds.scopes or []):
         sys.exit(f"{token_file} no tiene scope {COLAB_SCOPE}")
@@ -70,6 +75,8 @@ class LiveColabMcp:
         self._id += 1
         resp = requests.post(MCP_URL, headers=self._headers, json=payload, timeout=660)
         resp.raise_for_status()
+        # Colab SSE responses may omit charset=utf-8; force UTF-8 so accents don't mojibake.
+        resp.encoding = "utf-8"
 
         ctype = resp.headers.get("content-type", "")
         if ctype.startswith("text/event-stream"):
@@ -142,7 +149,7 @@ def main() -> None:
     parser.add_argument("--out", default="colab_smoke_test.ogg")
     args = parser.parse_args()
 
-    if not args.quota_project:
+    if not args.quota_project and not os.environ.get("COLAB_ACCESS_TOKEN"):
         sys.exit("Define COLAB_QUOTA_PROJECT o pasa --quota-project <GCP_PROJECT_ID>")
 
     token = get_access_token(Path(args.token_file))
@@ -175,8 +182,8 @@ def main() -> None:
     try:
         job_id = f"smoke-{uuid.uuid4().hex[:8]}"
         print("3) Bootstrapping dependencies on Colab GPU...")
-        pip_pkgs = {
-            "kokoro": ["pymupdf", "kokoro>=0.9.4", "soundfile"],
+        pip_args = {
+            "kokoro": ["pymupdf", "kokoro-onnx", "soundfile"],
             "qwen3": ["pymupdf", "qwen-tts", "soundfile"],
             "chatterbox": ["pymupdf", "chatterbox-tts", "soundfile"],
             "mock": ["pymupdf"],
@@ -189,8 +196,8 @@ apt_pkgs = [p for p in ("ffmpeg", "espeak-ng") if not shutil.which(p)]
 if apt_pkgs:
     subprocess.run(["apt-get", "update", "-qq"], check=True)
     subprocess.run(["apt-get", "install", "-y", "-qq", *apt_pkgs], check=True)
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *{pip_pkgs!r}])
-print("{MARKER_START}{{"ok": true}}{MARKER_END}")
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *{pip_args!r}])
+print('{MARKER_START}{{"ok": true}}{MARKER_END}')
 """
         res = mcp.call("execute_code", {"session": session, "code": bootstrap, "executionId": str(uuid.uuid4())})
         if res.get("executionError"):
