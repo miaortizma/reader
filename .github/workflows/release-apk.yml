@@ -1,0 +1,99 @@
+name: Build & Release Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.1)'
+        required: true
+        default: 'v0.1.1'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Decode Android release keystore (if configured)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/android/app/upload-keystore.jks
+          cat > app/android/key.properties <<EOF
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=upload-keystore.jks
+          EOF
+
+      - name: Install dependencies & run checks
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Run Python worker unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Build release APKs (split-per-abi)
+        working-directory: app
+        env:
+          COLAB_OAUTH_CLIENT_ID: ${{ secrets.COLAB_OAUTH_CLIENT_ID }}
+          COLAB_OAUTH_SCHEME_RELEASE: ${{ secrets.COLAB_OAUTH_SCHEME_RELEASE }}
+          COLAB_QUOTA_PROJECT: ${{ secrets.COLAB_QUOTA_PROJECT }}
+        run: |
+          REDIRECT_URL=""
+          if [[ -n "${COLAB_OAUTH_SCHEME_RELEASE}" ]]; then
+            REDIRECT_URL="${COLAB_OAUTH_SCHEME_RELEASE}:/oauth2redirect"
+          fi
+          flutter build apk --release --split-per-abi \
+            ${COLAB_OAUTH_CLIENT_ID:+--dart-define=COLAB_OAUTH_CLIENT_ID="${COLAB_OAUTH_CLIENT_ID}"} \
+            ${REDIRECT_URL:+--dart-define=COLAB_OAUTH_REDIRECT_URL="${REDIRECT_URL}"} \
+            ${COLAB_QUOTA_PROJECT:+--dart-define=COLAB_QUOTA_PROJECT="${COLAB_QUOTA_PROJECT}"}
+
+      - name: Publish GitHub Release with APK assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          ARM64="app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          ARM32="app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk"
+          cp "$ARM64" "reader-${TAG_NAME}-arm64-v8a.apk"
+          cp "$ARM32" "reader-${TAG_NAME}-armeabi-v7a.apk"
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" \
+              "reader-${TAG_NAME}-arm64-v8a.apk" \
+              "reader-${TAG_NAME}-armeabi-v7a.apk" \
+              --clobber
+          else
+            gh release create "${TAG_NAME}" \
+              "reader-${TAG_NAME}-arm64-v8a.apk" \
+              "reader-${TAG_NAME}-armeabi-v7a.apk" \
+              --title "Reader ${TAG_NAME}" \
+              --generate-notes
+          fi
