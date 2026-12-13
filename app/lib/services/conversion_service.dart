@@ -340,12 +340,30 @@ tts_runner.synthesize_batch(
     required TtsEngineOption engineOption,
   }) async {
     final pkgs = ['pymupdf', ...engineOption.pipPackages];
+    final needsEspeak = engineOption == TtsEngineOption.kokoro;
     final bootstrapCode = '''
-import os, subprocess, sys
+import os, shutil, subprocess, sys
 os.makedirs("/content/reader/worker", exist_ok=True)
 os.makedirs("/content/reader/jobs/$bookId", exist_ok=True)
+
+apt_pkgs = []
+if not shutil.which("ffmpeg"):
+    apt_pkgs.append("ffmpeg")
+if ${needsEspeak ? 'True' : 'False'} and not shutil.which("espeak-ng"):
+    apt_pkgs.append("espeak-ng")
+if apt_pkgs:
+    subprocess.run(["apt-get", "update", "-qq"], check=True)
+    subprocess.run(["apt-get", "install", "-y", "-qq", *apt_pkgs], check=True)
+
 pkgs = ${jsonEncode(pkgs)}
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *pkgs])
+proc = subprocess.run(
+    [sys.executable, "-m", "pip", "install", "-q", *pkgs],
+    capture_output=True,
+    text=True,
+)
+if proc.returncode != 0:
+    raise RuntimeError("pip install failed: " + (proc.stderr or proc.stdout)[-800:])
+
 print("<<<READER_JSON_START>>>")
 print('{"ok": true}')
 print("<<<READER_JSON_END>>>")

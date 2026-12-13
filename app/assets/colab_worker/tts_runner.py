@@ -46,6 +46,19 @@ class TTSEngine(abc.ABC):
         """Returns mono float32 PCM samples normalized to [-1.0, 1.0]."""
 
 
+def _to_float_list(audio: Any) -> list[float]:
+    """Safely converts PyTorch tensors or NumPy arrays into a flat Python float list."""
+    if audio is None:
+        return []
+    if hasattr(audio, "detach"):
+        audio = audio.detach().cpu().float().numpy()
+    if hasattr(audio, "reshape"):
+        audio = audio.reshape(-1)
+    if hasattr(audio, "astype"):
+        return audio.astype("float32").tolist()
+    return [float(x) for x in audio]
+
+
 class Qwen3TTSEngine(TTSEngine):
     """Qwen3-TTS (Apache 2.0) — recommended for Spanish & multilingual audiobooks."""
 
@@ -53,8 +66,14 @@ class Qwen3TTSEngine(TTSEngine):
         import torch
         from qwen_tts import Qwen3TTSModel
 
-        device = "cuda:0" if torch.cuda.is_available() else "cpu"
-        dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+        if torch.cuda.is_available():
+            device = "cuda:0"
+            # Tesla T4 (SM 7.5) does not have native bfloat16; fall back to float16 on T4.
+            dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        else:
+            device = "cpu"
+            dtype = torch.float32
+
         self._model = Qwen3TTSModel.from_pretrained(
             model_id,
             device_map=device,
@@ -76,7 +95,7 @@ class Qwen3TTSEngine(TTSEngine):
             speaker=speaker,
         )
         self._sample_rate = int(sr)
-        return wavs[0].astype("float32").tolist()
+        return _to_float_list(wavs[0])
 
 
 class KokoroEngine(TTSEngine):
@@ -104,7 +123,8 @@ class KokoroEngine(TTSEngine):
         resolved_voice = voice or default_voice
         samples: list[float] = []
         for _, _, audio in self._pipeline(text, voice=resolved_voice, speed=1.0):
-            samples.extend(audio.tolist())
+            if audio is not None:
+                samples.extend(_to_float_list(audio))
         return samples
 
 

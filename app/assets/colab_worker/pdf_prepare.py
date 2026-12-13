@@ -344,8 +344,8 @@ def prepare_pdf_job(
     chunks_per_batch: int = 18,
     max_chunk_chars: int = 380,
 ) -> dict[str, Any]:
-    """Opens a PDF with PyMuPDF (`fitz`), prepares batches, saves `manifest.json`, and returns summary."""
-    import fitz  # PyMuPDF
+    """Opens a PDF with PyMuPDF, prepares batches, saves `manifest.json`, and returns summary."""
+    import pymupdf as fitz
 
     os.makedirs(output_dir, exist_ok=True)
     doc = fitz.open(pdf_path)

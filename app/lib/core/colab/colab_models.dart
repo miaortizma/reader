@@ -96,9 +96,13 @@ class RuntimeSpec {
   };
 
   factory RuntimeSpec.fromJson(Map<String, dynamic> json) {
-    final spec = json['runtimeSpec'] is Map<String, dynamic>
-        ? json['runtimeSpec'] as Map<String, dynamic>
-        : json;
+    // `list_runtime_specs` wraps the Key object under `"key"`, whereas
+    // `get_runtime`/`list_runtimes` embed it under `"runtimeSpec"`.
+    final spec = json['key'] is Map<String, dynamic>
+        ? json['key'] as Map<String, dynamic>
+        : (json['runtimeSpec'] is Map<String, dynamic>
+              ? json['runtimeSpec'] as Map<String, dynamic>
+              : json);
     return RuntimeSpec(
       variant: spec['variant'] as String? ?? 'VARIANT_UNSPECIFIED',
       accelerator: spec['accelerator'] as String? ?? 'NONE',
@@ -197,10 +201,12 @@ class ExecuteCodeResult {
 
   String? get errorMessage {
     if (!hasError) return null;
-    final name = executionError!['ename'] ?? executionError!['code'] ?? 'Error';
-    final value =
-        executionError!['evalue'] ?? executionError!['message'] ?? '';
-    return '$name: $value'.trim();
+    final err = executionError!;
+    final name = err['name'] ?? err['ename'] ?? err['code'] ?? 'Error';
+    final value = err['value'] ?? err['evalue'] ?? err['message'] ?? '';
+    final tb = err['traceback'];
+    final lastFrame = (tb is List && tb.isNotEmpty) ? '\n${tb.last}' : '';
+    return '$name: $value$lastFrame'.trim();
   }
 
   /// Extracts a structured JSON payload wrapped between [kJsonMarkerStart] and

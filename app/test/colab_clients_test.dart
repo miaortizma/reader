@@ -126,6 +126,23 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"se
       expect(seenExecIds, ['exec-fixed-uuid', 'exec-fixed-uuid']);
       expect(res.stdout, 'done');
     });
+
+    test('formats live ExecuteCodeResult Error (name, value, traceback)', () {
+      final res = ExecuteCodeResult.fromJson({
+        'session': 'runtimes/r1/sessions/s1',
+        'executionError': {
+          'name': 'ModuleNotFoundError',
+          'value': "No module named 'qwen_tts'",
+          'traceback': [
+            'Traceback (most recent call last):',
+            "ModuleNotFoundError: No module named 'qwen_tts'",
+          ],
+        },
+      });
+      expect(res.hasError, isTrue);
+      expect(res.errorMessage, contains('ModuleNotFoundError'));
+      expect(res.errorMessage, contains("No module named 'qwen_tts'"));
+    });
   });
 
   group('ColabFileClient', () {
@@ -271,11 +288,13 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"se
               ],
             };
           case 'list_runtime_specs':
+            // Exact live schema returned by colaboratory.googleapis.com/mcp:
+            // each RuntimeSpec wraps the Key under `"key"`, not `"runtimeSpec"`.
             payload = {
               'runtimeSpecs': [
                 {
                   'eligible': true,
-                  'runtimeSpec': {
+                  'key': {
                     'variant': 'VARIANT_GPU',
                     'accelerator': 'L4',
                     'shape': 'SHAPE_STANDARD',
@@ -283,7 +302,7 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"se
                 },
                 {
                   'eligible': true,
-                  'runtimeSpec': {
+                  'key': {
                     'variant': 'VARIANT_GPU',
                     'accelerator': 'T4',
                     'shape': 'SHAPE_STANDARD',
