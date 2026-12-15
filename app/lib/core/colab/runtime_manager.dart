@@ -103,7 +103,7 @@ class ColabRuntimeManager {
         }
         return created;
       } on ColabMcpException catch (e) {
-        if (e.isCapacityError) {
+        if (e.isCapacityError || e.isPermissionError) {
           lastCapacityError = e;
           continue;
         }

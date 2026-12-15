@@ -189,7 +189,7 @@ class ColabMcpClient {
     if (result['isError'] == true) {
       final text = _extractContentText(result);
       throw ColabMcpException(
-        text.isNotEmpty ? text : 'MCP tool $name returned an error',
+        text.isNotEmpty ? '[$name] $text' : 'MCP tool $name returned an error',
         errorCode: _extractStatusKeyword(text),
         rawBody: jsonEncode(result),
       );
@@ -236,27 +236,29 @@ class ColabMcpClient {
       body: body,
     );
 
+    final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
+
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ColabMcpException(
-        'HTTP ${response.statusCode} calling $method: ${response.body}',
+        'HTTP ${response.statusCode} calling $method: $bodyText',
         statusCode: response.statusCode,
-        errorCode: _extractStatusKeyword(response.body),
-        rawBody: response.body,
+        errorCode: _extractStatusKeyword(bodyText),
+        rawBody: bodyText,
       );
     }
 
     final contentType = (response.headers['content-type'] ?? '').toLowerCase();
     if (contentType.startsWith('text/event-stream')) {
-      return parseSseResponse(response.body);
+      return parseSseResponse(bodyText);
     }
 
-    final decoded = jsonDecode(response.body);
+    final decoded = jsonDecode(bodyText);
     if (decoded is Map<String, dynamic>) {
       return decoded;
     }
     throw ColabMcpException(
       'Unexpected JSON-RPC payload for $method',
-      rawBody: response.body,
+      rawBody: bodyText,
     );
   }
 

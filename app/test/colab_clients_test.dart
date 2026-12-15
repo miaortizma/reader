@@ -388,5 +388,32 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"se
       expect(deletedOwned, isTrue);
       expect(deletedNames, ['runtimes/reader-owned-t4']);
     });
+
+    test('treats Proto3 omitted eligible field in list_runtime_specs as false', () {
+      final l4Ineligible = RuntimeSpec.fromJson({
+        'key': {
+          'variant': 'VARIANT_GPU',
+          'accelerator': 'L4',
+          'shape': 'SHAPE_STANDARD',
+        },
+      });
+      final t4Eligible = RuntimeSpec.fromJson({
+        'eligible': true,
+        'key': {
+          'variant': 'VARIANT_GPU',
+          'accelerator': 'T4',
+          'shape': 'SHAPE_STANDARD',
+        },
+      });
+
+      expect(l4Ineligible.eligible, isFalse);
+      expect(t4Eligible.eligible, isTrue);
+
+      final selected = ColabRuntimeManager.selectOrderedCandidateSpecs([
+        l4Ineligible,
+        t4Eligible,
+      ]);
+      expect(selected.map((s) => s.accelerator).toList(), ['T4']);
+    });
   });
 }

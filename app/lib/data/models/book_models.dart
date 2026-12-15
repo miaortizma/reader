@@ -13,7 +13,7 @@ enum TtsEngineOption {
     subtitle: 'Ultra-rápido en T4, excelente en inglés (Apache 2.0)',
     defaultVoiceEs: 'ef_dora',
     defaultVoiceEn: 'af_heart',
-    pipPackages: ['kokoro>=0.9.4', 'soundfile'],
+    pipPackages: ['kokoro-onnx', 'soundfile'],
   ),
   chatterbox(
     id: 'chatterbox',

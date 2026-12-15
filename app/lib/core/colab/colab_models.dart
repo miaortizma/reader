@@ -29,6 +29,13 @@ class ColabMcpException implements Exception {
     return text.contains('FAILED_PRECONDITION');
   }
 
+  bool get isPermissionError {
+    final text = '${errorCode ?? ''} $message'.toUpperCase();
+    return statusCode == 403 ||
+        text.contains('PERMISSION_DENIED') ||
+        text.contains('DOES NOT HAVE PERMISSION');
+  }
+
   bool get isRateLimited {
     final text = '${errorCode ?? ''} $message'.toUpperCase();
     return statusCode == 429 || text.contains('RESOURCE_EXHAUSTED');
@@ -96,9 +103,10 @@ class RuntimeSpec {
   };
 
   factory RuntimeSpec.fromJson(Map<String, dynamic> json) {
-    // `list_runtime_specs` wraps the Key object under `"key"`, whereas
-    // `get_runtime`/`list_runtimes` embed it under `"runtimeSpec"`.
-    final spec = json['key'] is Map<String, dynamic>
+    // `list_runtime_specs` wraps the Key object under `"key"` (Proto3 omits
+    // `"eligible": false`), whereas `get_runtime`/`list_runtimes` embed `"runtimeSpec"`.
+    final isSpecEntry = json['key'] is Map<String, dynamic>;
+    final spec = isSpecEntry
         ? json['key'] as Map<String, dynamic>
         : (json['runtimeSpec'] is Map<String, dynamic>
               ? json['runtimeSpec'] as Map<String, dynamic>
@@ -107,7 +115,9 @@ class RuntimeSpec {
       variant: spec['variant'] as String? ?? 'VARIANT_UNSPECIFIED',
       accelerator: spec['accelerator'] as String? ?? 'NONE',
       shape: spec['shape'] as String? ?? 'SHAPE_STANDARD',
-      eligible: json['eligible'] as bool? ?? true,
+      eligible: isSpecEntry
+          ? (json['eligible'] as bool? ?? false)
+          : (json['eligible'] as bool? ?? true),
     );
   }
 
