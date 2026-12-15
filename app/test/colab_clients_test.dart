@@ -188,6 +188,67 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"se
       expect(res['stdout'], 'recovered-after-abort');
     });
 
+    test('reattaches on TimeoutException (half-open socket) using identical executionId', () async {
+      final seenExecIds = <String>[];
+      var callCount = 0;
+
+      final mockHttp = MockClient((request) async {
+        callCount++;
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final args =
+            (body['params'] as Map<String, dynamic>)['arguments']
+                as Map<String, dynamic>;
+        seenExecIds.add(args['executionId'] as String);
+
+        if (callCount == 1) {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        }
+
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'jsonrpc': '2.0',
+              'id': 2,
+              'result': {
+                'content': [
+                  {
+                    'type': 'text',
+                    'text': jsonEncode({
+                      'session': 'runtimes/r1/sessions/s1',
+                      'executionId': args['executionId'],
+                      'stdout': 'Capítulo con acentos: síntesis',
+                    }),
+                  },
+                ],
+              },
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final client = ColabMcpClient(
+        authProvider: _FakeAuthProvider(),
+        httpClient: mockHttp,
+      );
+
+      final res = await client.callToolReattaching(
+        'execute_code',
+        {
+          'session': 'runtimes/r1/sessions/s1',
+          'code': 'long_task()',
+          'executionId': 'exec-timeout-uuid',
+        },
+        initialBackoff: const Duration(milliseconds: 10),
+        requestTimeout: const Duration(milliseconds: 40),
+      );
+
+      expect(callCount, 2);
+      expect(seenExecIds, ['exec-timeout-uuid', 'exec-timeout-uuid']);
+      expect(res['stdout'], 'Capítulo con acentos: síntesis');
+    });
+
     test('formats live ExecuteCodeResult Error (name, value, traceback)', () {
       final res = ExecuteCodeResult.fromJson({
         'session': 'runtimes/r1/sessions/s1',
@@ -319,6 +380,40 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"se
         throwsA(isA<RemoteFileNotFoundException>()),
       );
       expect(refreshCount, 1);
+    });
+
+    test('retries downloadBinaryFile on transient ClientException (connection closed)', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('reader_dl_retry_');
+      addTearDown(() => tmpDir.delete(recursive: true));
+
+      var attempts = 0;
+      final mockHttp = MockClient((request) async {
+        attempts++;
+        if (attempts == 1) {
+          throw http.ClientException(
+            'Connection closed while receiving data',
+            request.url,
+          );
+        }
+        return http.Response.bytes([9, 8, 7, 6], 200);
+      });
+
+      final client = ColabFileClient(
+        initialConnectionInfo: ConnectionInfo(
+          url: 'https://proxy.example.com',
+          token: 'tok-1',
+          expireTime: DateTime.now().toUtc().add(const Duration(hours: 1)),
+        ),
+        onRefreshConnectionInfo: () async => throw StateError('unexpected'),
+        httpClient: mockHttp,
+        retryDelay: const Duration(milliseconds: 5),
+      );
+
+      final dest = File('${tmpDir.path}/batch_0001.ogg');
+      await client.downloadBinaryFile('content/reader/jobs/j1/audio/batch_0001.ogg', dest);
+
+      expect(attempts, 2);
+      expect(await dest.readAsBytes(), [9, 8, 7, 6]);
     });
   });
 

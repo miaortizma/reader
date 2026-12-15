@@ -24,6 +24,7 @@ class ColabFileClient {
     required this._onRefreshConnectionInfo,
     http.Client? httpClient,
     this.chunkSizeBytes = 6 * 1024 * 1024,
+    this.retryDelay = const Duration(seconds: 2),
   }) : _connectionInfo = initialConnectionInfo,
        _ownsHttpClient = httpClient == null,
        _httpClient = httpClient ?? http.Client();
@@ -32,6 +33,7 @@ class ColabFileClient {
   final ConnectionInfoRefresher _onRefreshConnectionInfo;
   final bool _ownsHttpClient;
   http.Client _httpClient;
+  final Duration retryDelay;
 
   static bool _isTransientNetworkError(Object error) {
     return error is http.ClientException ||
@@ -52,14 +54,15 @@ class ColabFileClient {
   Future<T> _withNetworkRetry<T>(
     Future<T> Function() action, {
     int maxAttempts = 3,
+    Duration timeout = const Duration(seconds: 60),
   }) async {
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await action();
+        return await action().timeout(timeout);
       } catch (e) {
         if (attempt == maxAttempts || !_isTransientNetworkError(e)) rethrow;
         _resetHttpClient();
-        await Future<void>.delayed(Duration(seconds: attempt * 2));
+        await Future<void>.delayed(retryDelay * attempt);
       }
     }
     throw StateError('Unreachable');

@@ -158,11 +158,17 @@ class ColabMcpClient {
     Map<String, dynamic> arguments, {
     int maxAttempts = 20,
     Duration initialBackoff = const Duration(seconds: 2),
+    Duration requestTimeout = const Duration(seconds: 90),
   }) async {
     var backoff = initialBackoff;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await callTool(name, arguments, retryTransientNetwork: false);
+        return await callTool(
+          name,
+          arguments,
+          retryTransientNetwork: false,
+          requestTimeout: requestTimeout,
+        );
       } on ColabMcpException catch (e) {
         if (attempt == maxAttempts) rethrow;
         if (e.isReattachable) {
@@ -191,12 +197,14 @@ class ColabMcpClient {
     String name,
     Map<String, dynamic> arguments, {
     bool retryTransientNetwork = true,
+    Duration requestTimeout = const Duration(seconds: 30),
   }) async {
     final rpc = await _sendRpc(
       method: 'tools/call',
       params: {'name': name, 'arguments': arguments},
       requireAuth: true,
       maxNetworkAttempts: retryTransientNetwork ? 3 : 1,
+      requestTimeout: requestTimeout,
     );
 
     if (rpc.containsKey('error') && rpc['error'] != null) {
@@ -245,6 +253,7 @@ class ColabMcpClient {
     required Map<String, dynamic> params,
     required bool requireAuth,
     int maxNetworkAttempts = 3,
+    Duration requestTimeout = const Duration(seconds: 30),
   }) async {
     final rpcId = _nextRpcId++;
     final body = jsonEncode({
@@ -264,11 +273,13 @@ class ColabMcpClient {
         headers.addAll(await _authProvider.getAuthHeaders());
       }
       try {
-        response = await _httpClient.post(
-          _endpoint,
-          headers: headers,
-          body: body,
-        );
+        response = await _httpClient
+            .post(
+              _endpoint,
+              headers: headers,
+              body: body,
+            )
+            .timeout(requestTimeout);
         break;
       } catch (e) {
         if (attempt == maxNetworkAttempts || !_isTransientNetworkError(e)) {

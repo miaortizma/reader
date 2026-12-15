@@ -86,6 +86,22 @@ class TestPdfPrepare(unittest.TestCase):
         self.assertEqual(len(manifest["chapters"]), 2)
         self.assertGreaterEqual(manifest["total_batches"], 2)
 
+    def test_default_batch_size_keeps_batches_compact(self) -> None:
+        long_chapter = " ".join(
+            f"Oración número {i} con contenido suficiente para generar múltiples fragmentos de audio natural."
+            for i in range(60)
+        )
+        manifest = pdf_prepare.prepare_pages_to_manifest(
+            raw_pages=[long_chapter],
+            toc=[],
+            job_id="job-compact",
+            title="Lotes Compactos",
+        )
+        self.assertTrue(manifest["ok"])
+        self.assertGreaterEqual(manifest["total_batches"], 2)
+        for batch in manifest["batches"]:
+            self.assertLessEqual(len(batch["chunks"]), 6)
+
 
 class TestTtsRunner(unittest.TestCase):
     def test_synthesize_batch_with_mock_engine(self) -> None:

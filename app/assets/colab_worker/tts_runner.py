@@ -86,14 +86,17 @@ class Qwen3TTSEngine(TTSEngine):
         return self._sample_rate
 
     def synthesize_chunk(self, text: str, language: str, voice: str) -> list[float]:
+        import torch
+
         lang_map = {"es": "Spanish", "en": "English", "fr": "French", "de": "German", "pt": "Portuguese"}
         resolved_lang = lang_map.get(language.lower(), "Spanish")
         speaker = voice or "Serena"
-        wavs, sr = self._model.generate_custom_voice(
-            text=text,
-            language=resolved_lang,
-            speaker=speaker,
-        )
+        with torch.inference_mode():
+            wavs, sr = self._model.generate_custom_voice(
+                text=text,
+                language=resolved_lang,
+                speaker=speaker,
+            )
         self._sample_rate = int(sr)
         return _to_float_list(wavs[0])
 
@@ -163,7 +166,10 @@ class ChatterboxEngine(TTSEngine):
         return int(self._model.sr)
 
     def synthesize_chunk(self, text: str, language: str, voice: str) -> list[float]:
-        wav = self._model.generate(text, language_id=language.lower()[:2])
+        import torch
+
+        with torch.inference_mode():
+            wav = self._model.generate(text, language_id=language.lower()[:2])
         return wav.squeeze().detach().cpu().numpy().astype("float32").tolist()
 
 
@@ -210,16 +216,24 @@ def get_or_load_engine(engine_name: str, language: str = "es") -> TTSEngine:
 
 
 def write_pcm_wav(samples: list[float], sample_rate: int, wav_path: str) -> None:
-    """Writes normalized float [-1, 1] mono samples to 16-bit PCM WAV using stdlib only."""
+    """Writes normalized float [-1, 1] mono samples to 16-bit PCM WAV (NumPy fast path + stdlib fallback)."""
     with wave.open(wav_path, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
-        packed = bytearray(len(samples) * 2)
-        for idx, sample in enumerate(samples):
-            clamped = max(-1.0, min(1.0, float(sample)))
-            struct.pack_into("<h", packed, idx * 2, int(clamped * 32767.0))
-        wf.writeframes(bytes(packed))
+        try:
+            import numpy as np
+
+            arr = np.asarray(samples, dtype=np.float32)
+            np.clip(arr, -1.0, 1.0, out=arr)
+            pcm16 = (arr * 32767.0).astype("<i2")
+            wf.writeframes(pcm16.tobytes())
+        except ImportError:
+            packed = bytearray(len(samples) * 2)
+            for idx, sample in enumerate(samples):
+                clamped = max(-1.0, min(1.0, float(sample)))
+                struct.pack_into("<h", packed, idx * 2, int(clamped * 32767.0))
+            wf.writeframes(bytes(packed))
 
 
 def encode_to_ogg_opus(wav_path: str, ogg_path: str, bitrate: str = "48k") -> str:
@@ -284,12 +298,17 @@ def synthesize_batch(
     timings: list[dict[str, Any]] = []
     cursor_sec = 0.0
 
+    total_chunks = len(batch["chunks"])
     for idx, chunk in enumerate(batch["chunks"]):
         text = chunk["text"].strip()
         if not text:
             continue
         wav_samples = engine.synthesize_chunk(text, resolved_lang, voice)
         duration = len(wav_samples) / float(sr)
+        print(
+            f"[batch {batch_index}] chunk {idx + 1}/{total_chunks} ({duration:.1f}s)",
+            flush=True,
+        )
         timings.append(
             {
                 "chunk_index": chunk["chunk_index"],
@@ -300,9 +319,18 @@ def synthesize_batch(
         )
         combined.extend(wav_samples)
         cursor_sec += duration
-        if idx < len(batch["chunks"]) - 1:
+        if idx < total_chunks - 1:
             combined.extend(pause_samples)
             cursor_sec += pause_ms / 1000.0
+
+    # Release cached PyTorch GPU blocks between batches to prevent VRAM fragmentation.
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
 
     audio_dir = os.path.join(job_dir, "audio")
     os.makedirs(audio_dir, exist_ok=True)

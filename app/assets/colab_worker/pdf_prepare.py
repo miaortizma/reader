@@ -243,7 +243,7 @@ def prepare_pages_to_manifest(
     job_id: str,
     title: str,
     language_override: str = "auto",
-    chunks_per_batch: int = 18,
+    chunks_per_batch: int = 6,
     max_chunk_chars: int = 380,
 ) -> dict[str, Any]:
     """Converts extracted raw page strings into a structured chapter & batch manifest."""
@@ -341,7 +341,7 @@ def prepare_pdf_job(
     job_id: str,
     title: str = "",
     language: str = "auto",
-    chunks_per_batch: int = 18,
+    chunks_per_batch: int = 6,
     max_chunk_chars: int = 380,
 ) -> dict[str, Any]:
     """Opens a PDF with PyMuPDF, prepares batches, saves `manifest.json`, and returns summary."""
