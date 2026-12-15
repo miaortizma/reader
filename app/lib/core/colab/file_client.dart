@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,11 +25,45 @@ class ColabFileClient {
     http.Client? httpClient,
     this.chunkSizeBytes = 6 * 1024 * 1024,
   }) : _connectionInfo = initialConnectionInfo,
+       _ownsHttpClient = httpClient == null,
        _httpClient = httpClient ?? http.Client();
 
   ConnectionInfo _connectionInfo;
   final ConnectionInfoRefresher _onRefreshConnectionInfo;
-  final http.Client _httpClient;
+  final bool _ownsHttpClient;
+  http.Client _httpClient;
+
+  static bool _isTransientNetworkError(Object error) {
+    return error is http.ClientException ||
+        error is SocketException ||
+        error is HandshakeException ||
+        error is HttpException ||
+        error is TimeoutException;
+  }
+
+  void _resetHttpClient() {
+    if (!_ownsHttpClient) return;
+    try {
+      _httpClient.close();
+    } catch (_) {}
+    _httpClient = http.Client();
+  }
+
+  Future<T> _withNetworkRetry<T>(
+    Future<T> Function() action, {
+    int maxAttempts = 3,
+  }) async {
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await action();
+      } catch (e) {
+        if (attempt == maxAttempts || !_isTransientNetworkError(e)) rethrow;
+        _resetHttpClient();
+        await Future<void>.delayed(Duration(seconds: attempt * 2));
+      }
+    }
+    throw StateError('Unreachable');
+  }
 
   /// Raw chunk size before Base64 encoding (6 MB raw -> ~8 MB base64, well under 50 MB).
   final int chunkSizeBytes;
@@ -66,12 +101,12 @@ class ColabFileClient {
     required bool Function(T result) isTokenOrMissing404,
   }) async {
     await _refreshIfExpiringSoon();
-    final first = await action();
+    final first = await _withNetworkRetry(action);
     if (!isTokenOrMissing404(first)) {
       return first;
     }
     _connectionInfo = await _onRefreshConnectionInfo();
-    return action();
+    return _withNetworkRetry(action);
   }
 
   /// Creates parent directories one level at a time using `PUT /api/contents/{dir}`
@@ -239,36 +274,38 @@ class ColabFileClient {
       return _httpClient.send(req);
     }
 
-    await _refreshIfExpiringSoon();
-    var streamed = await openStream();
-    if (streamed.statusCode == 404) {
-      await streamed.stream.drain<void>();
-      _connectionInfo = await _onRefreshConnectionInfo();
-      streamed = await openStream();
-    }
+    return _withNetworkRetry(() async {
+      await _refreshIfExpiringSoon();
+      var streamed = await openStream();
+      if (streamed.statusCode == 404) {
+        await streamed.stream.drain<void>();
+        _connectionInfo = await _onRefreshConnectionInfo();
+        streamed = await openStream();
+      }
 
-    if (streamed.statusCode == 404) {
-      await streamed.stream.drain<void>();
-      throw RemoteFileNotFoundException(normalized);
-    }
+      if (streamed.statusCode == 404) {
+        await streamed.stream.drain<void>();
+        throw RemoteFileNotFoundException(normalized);
+      }
 
-    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
-      final errBody = await streamed.stream.bytesToString();
-      throw ColabMcpException(
-        'Failed to download $normalized: HTTP ${streamed.statusCode} $errBody',
-        statusCode: streamed.statusCode,
-        rawBody: errBody,
-      );
-    }
+      if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+        final errBody = await streamed.stream.bytesToString();
+        throw ColabMcpException(
+          'Failed to download $normalized: HTTP ${streamed.statusCode} $errBody',
+          statusCode: streamed.statusCode,
+          rawBody: errBody,
+        );
+      }
 
-    final tmpFile = File('${destinationFile.path}.part');
-    final sink = tmpFile.openWrite();
-    try {
-      await streamed.stream.pipe(sink);
-    } finally {
-      await sink.close();
-    }
-    return tmpFile.rename(destinationFile.path);
+      final tmpFile = File('${destinationFile.path}.part');
+      final sink = tmpFile.openWrite();
+      try {
+        await streamed.stream.pipe(sink);
+      } finally {
+        await sink.close();
+      }
+      return tmpFile.rename(destinationFile.path);
+    });
   }
 
   Future<void> _ensureParentDirectory(String normalizedPath) async {

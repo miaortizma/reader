@@ -127,6 +127,67 @@ data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"se
       expect(res.stdout, 'done');
     });
 
+    test('reattaches on transient SocketException/ClientException using identical executionId', () async {
+      final seenExecIds = <String>[];
+      var callCount = 0;
+
+      final mockHttp = MockClient((request) async {
+        callCount++;
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final args =
+            (body['params'] as Map<String, dynamic>)['arguments']
+                as Map<String, dynamic>;
+        seenExecIds.add(args['executionId'] as String);
+
+        if (callCount == 1) {
+          throw http.ClientException(
+            'Software caused connection abort',
+            request.url,
+          );
+        }
+
+        return http.Response(
+          jsonEncode({
+            'jsonrpc': '2.0',
+            'id': 2,
+            'result': {
+              'content': [
+                {
+                  'type': 'text',
+                  'text': jsonEncode({
+                    'session': 'runtimes/r1/sessions/s1',
+                    'executionId': args['executionId'],
+                    'stdout': 'recovered-after-abort',
+                  }),
+                },
+              ],
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final client = ColabMcpClient(
+        authProvider: _FakeAuthProvider(),
+        httpClient: mockHttp,
+      );
+
+      final res = await client.callToolReattaching(
+        'execute_code',
+        {
+          'session': 'runtimes/r1/sessions/s1',
+          'code': 'long_task()',
+          'executionId': 'exec-abort-uuid',
+        },
+        initialBackoff: const Duration(milliseconds: 10),
+      );
+
+      expect(callCount, 2);
+      expect(seenExecIds, ['exec-abort-uuid', 'exec-abort-uuid']);
+      expect(res['stdout'], 'recovered-after-abort');
+    });
+
     test('formats live ExecuteCodeResult Error (name, value, traceback)', () {
       final res = ExecuteCodeResult.fromJson({
         'session': 'runtimes/r1/sessions/s1',

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
@@ -15,17 +16,35 @@ class ColabMcpClient {
     http.Client? httpClient,
     Uri? endpoint,
     Uuid? uuid,
-  }) : _httpClient = httpClient ?? http.Client(),
+  }) : _ownsHttpClient = httpClient == null,
+       _httpClient = httpClient ?? http.Client(),
        _endpoint = endpoint ?? Uri.parse(defaultEndpoint),
        _uuid = uuid ?? const Uuid();
 
   static const String defaultEndpoint = 'https://colaboratory.googleapis.com/mcp';
 
   final AuthTokenProvider _authProvider;
-  final http.Client _httpClient;
+  final bool _ownsHttpClient;
+  http.Client _httpClient;
   final Uri _endpoint;
   final Uuid _uuid;
   int _nextRpcId = 1;
+
+  static bool _isTransientNetworkError(Object error) {
+    return error is http.ClientException ||
+        error is SocketException ||
+        error is HandshakeException ||
+        error is HttpException ||
+        error is TimeoutException;
+  }
+
+  void _resetHttpClient() {
+    if (!_ownsHttpClient) return;
+    try {
+      _httpClient.close();
+    } catch (_) {}
+    _httpClient = http.Client();
+  }
 
   /// Lists all tools exposed by the Colab MCP endpoint (does not require auth).
   Future<List<Map<String, dynamic>>> listTools() async {
@@ -116,7 +135,7 @@ class ColabMcpClient {
     required String session,
     required String code,
     String? executionId,
-    int maxReattachAttempts = 12,
+    int maxReattachAttempts = 20,
   }) async {
     final execId = executionId ?? _uuid.v4();
     final payload = await callToolReattaching(
@@ -131,18 +150,19 @@ class ColabMcpClient {
     return ExecuteCodeResult.fromJson(payload);
   }
 
-  /// Calls an MCP tool and retries with identical arguments only when Colab signals
-  /// a reattachable state (`DEADLINE_EXCEEDED` / `UNAVAILABLE`) or transient rate limit.
+  /// Calls an MCP tool and retries with identical arguments when Colab signals
+  /// a reattachable state (`DEADLINE_EXCEEDED` / `UNAVAILABLE`), transient rate limit,
+  /// or mobile TCP socket abort (e.g. Android `Software caused connection abort`).
   Future<Map<String, dynamic>> callToolReattaching(
     String name,
     Map<String, dynamic> arguments, {
-    int maxAttempts = 12,
+    int maxAttempts = 20,
     Duration initialBackoff = const Duration(seconds: 2),
   }) async {
     var backoff = initialBackoff;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await callTool(name, arguments);
+        return await callTool(name, arguments, retryTransientNetwork: false);
       } on ColabMcpException catch (e) {
         if (attempt == maxAttempts) rethrow;
         if (e.isReattachable) {
@@ -150,23 +170,33 @@ class ColabMcpClient {
         }
         if (e.isRateLimited) {
           await Future<void>.delayed(backoff);
-          backoff *= 2;
+          backoff = _capBackoff(backoff * 2);
           continue;
         }
         rethrow;
+      } catch (e) {
+        if (attempt == maxAttempts || !_isTransientNetworkError(e)) rethrow;
+        _resetHttpClient();
+        await Future<void>.delayed(backoff);
+        backoff = _capBackoff(backoff * 2);
       }
     }
     throw ColabMcpException('Max reattach attempts reached for $name');
   }
 
+  static Duration _capBackoff(Duration d) =>
+      d > const Duration(seconds: 10) ? const Duration(seconds: 10) : d;
+
   Future<Map<String, dynamic>> callTool(
     String name,
-    Map<String, dynamic> arguments,
-  ) async {
+    Map<String, dynamic> arguments, {
+    bool retryTransientNetwork = true,
+  }) async {
     final rpc = await _sendRpc(
       method: 'tools/call',
       params: {'name': name, 'arguments': arguments},
       requireAuth: true,
+      maxNetworkAttempts: retryTransientNetwork ? 3 : 1,
     );
 
     if (rpc.containsKey('error') && rpc['error'] != null) {
@@ -214,27 +244,40 @@ class ColabMcpClient {
     required String method,
     required Map<String, dynamic> params,
     required bool requireAuth,
+    int maxNetworkAttempts = 3,
   }) async {
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'Accept': 'application/json, text/event-stream',
-    };
-    if (requireAuth) {
-      headers.addAll(await _authProvider.getAuthHeaders());
-    }
-
+    final rpcId = _nextRpcId++;
     final body = jsonEncode({
       'jsonrpc': '2.0',
-      'id': _nextRpcId++,
+      'id': rpcId,
       'method': method,
       'params': params,
     });
 
-    final response = await _httpClient.post(
-      _endpoint,
-      headers: headers,
-      body: body,
-    );
+    late http.Response response;
+    for (var attempt = 1; attempt <= maxNetworkAttempts; attempt++) {
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        'Accept': 'application/json, text/event-stream',
+      };
+      if (requireAuth) {
+        headers.addAll(await _authProvider.getAuthHeaders());
+      }
+      try {
+        response = await _httpClient.post(
+          _endpoint,
+          headers: headers,
+          body: body,
+        );
+        break;
+      } catch (e) {
+        if (attempt == maxNetworkAttempts || !_isTransientNetworkError(e)) {
+          rethrow;
+        }
+        _resetHttpClient();
+        await Future<void>.delayed(Duration(seconds: attempt * 2));
+      }
+    }
 
     final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
 
