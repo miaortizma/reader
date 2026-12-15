@@ -21,7 +21,7 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
   final _voiceController = TextEditingController();
 
   File? _selectedFile;
-  TtsEngineOption _selectedEngine = TtsEngineOption.qwen3;
+  TtsEngineOption _selectedEngine = TtsEngineOption.kokoro;
   String _selectedLanguage = 'auto';
   bool _startImmediately = true;
   bool _submitting = false;

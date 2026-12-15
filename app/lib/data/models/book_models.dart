@@ -46,7 +46,7 @@ enum TtsEngineOption {
   static TtsEngineOption fromId(String id) {
     return TtsEngineOption.values.firstWhere(
       (e) => e.id == id,
-      orElse: () => TtsEngineOption.qwen3,
+      orElse: () => TtsEngineOption.kokoro,
     );
   }
 }
@@ -160,7 +160,7 @@ class BookRecord {
       title: map['title'] as String,
       pdfLocalPath: map['pdf_local_path'] as String,
       language: map['language'] as String? ?? 'auto',
-      ttsEngine: map['tts_engine'] as String? ?? 'qwen3',
+      ttsEngine: map['tts_engine'] as String? ?? 'kokoro',
       voice: map['voice'] as String? ?? '',
       status: BookStatus.fromName(map['status'] as String? ?? 'queued'),
       totalBatches: (map['total_batches'] as int?) ?? 0,
