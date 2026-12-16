@@ -12,11 +12,13 @@ class LocalSynthesisResult {
     required this.outputPath,
     required this.durationSec,
     required this.sampleRate,
+    this.chunkTimings = const [],
   });
 
   final String outputPath;
   final double durationSec;
   final int sampleRate;
+  final List<Map<String, dynamic>> chunkTimings;
 }
 
 /// Runs quantized Kokoro-82M INT8 (`sherpa_onnx >= 2.0.4`, ONNX Runtime 1.24.4+)
@@ -170,7 +172,9 @@ LocalSynthesisResult _runBatchInIsolate(_IsolateSynthesisRequest req) {
   final tts = sherpa_onnx.OfflineTts(ttsConfig);
   try {
     final allSamples = <double>[];
+    final timings = <Map<String, dynamic>>[];
     var sampleRate = 24000;
+    var cursorSec = 0.0;
 
     for (var i = 0; i < req.chunkTexts.length; i++) {
       final text = req.chunkTexts[i].trim();
@@ -203,6 +207,13 @@ LocalSynthesisResult _runBatchInIsolate(_IsolateSynthesisRequest req) {
 
       if (audio.sampleRate > 0) sampleRate = audio.sampleRate;
       if (audio.samples.isNotEmpty) {
+        final chunkDur = audio.samples.length / sampleRate;
+        timings.add({
+          'start_sec': double.parse(cursorSec.toStringAsFixed(3)),
+          'end_sec': double.parse((cursorSec + chunkDur).toStringAsFixed(3)),
+          'text': text,
+        });
+        cursorSec += chunkDur;
         for (var s = 0; s < audio.samples.length; s++) {
           allSamples.add(audio.samples[s]);
         }
@@ -211,6 +222,7 @@ LocalSynthesisResult _runBatchInIsolate(_IsolateSynthesisRequest req) {
           for (var p = 0; p < pauseLen; p++) {
             allSamples.add(0.0);
           }
+          cursorSec += req.pauseMs / 1000.0;
         }
       }
     }
@@ -237,6 +249,7 @@ LocalSynthesisResult _runBatchInIsolate(_IsolateSynthesisRequest req) {
       outputPath: req.outputWavPath,
       durationSec: allSamples.length / sampleRate,
       sampleRate: sampleRate,
+      chunkTimings: timings,
     );
   } finally {
     tts.free();

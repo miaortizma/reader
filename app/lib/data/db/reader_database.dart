@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -10,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 1;
+  static const _dbVersion = 2;
 
   Database? _db;
 
@@ -23,6 +25,13 @@ class ReaderDatabase implements OwnedRuntimeStore {
       version: _dbVersion,
       onCreate: (db, version) async {
         await _createSchema(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            "ALTER TABLE audio_batches ADD COLUMN chunk_timings_json TEXT NOT NULL DEFAULT ''",
+          );
+        }
       },
     );
     return _db!;
@@ -58,6 +67,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
         duration_sec REAL NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'pending',
         preview_text TEXT NOT NULL DEFAULT '',
+        chunk_timings_json TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (book_id, batch_index),
         FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       )
@@ -152,6 +162,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
     required int batchIndex,
     required String localAudioPath,
     required double durationSec,
+    List<ChunkTiming> chunkTimings = const [],
   }) async {
     final db = await database;
     await db.update(
@@ -160,6 +171,10 @@ class ReaderDatabase implements OwnedRuntimeStore {
         'local_audio_path': localAudioPath,
         'duration_sec': durationSec,
         'status': 'done',
+        if (chunkTimings.isNotEmpty)
+          'chunk_timings_json': jsonEncode(
+            chunkTimings.map((c) => c.toJson()).toList(),
+          ),
       },
       where: 'book_id = ? AND batch_index = ?',
       whereArgs: [bookId, batchIndex],

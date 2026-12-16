@@ -253,23 +253,27 @@ class _BookCard extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: [
-                if (book.hasPlayableAudio)
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => PlayerScreen(
-                            appState: appState,
-                            book: book,
-                          ),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => PlayerScreen(
+                          appState: appState,
+                          book: book,
                         ),
-                      );
-                    },
-                    icon: const Icon(Icons.play_arrow),
-                    label: const Text('Escuchar'),
+                      ),
+                    );
+                  },
+                  icon: Icon(
+                    book.hasPlayableAudio
+                        ? Icons.play_arrow
+                        : Icons.menu_book_outlined,
                   ),
-                if (book.hasPlayableAudio && canConvert)
-                  const SizedBox(width: 8),
+                  label: Text(
+                    book.hasPlayableAudio ? 'Escuchar' : 'Secciones',
+                  ),
+                ),
+                if (canConvert) const SizedBox(width: 8),
                 if (canConvert)
                   OutlinedButton.icon(
                     onPressed: () {

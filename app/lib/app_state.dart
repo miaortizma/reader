@@ -11,6 +11,7 @@ import 'core/colab/colab_models.dart';
 import 'core/colab/mcp_client.dart';
 import 'core/colab/runtime_manager.dart';
 import 'core/local_tts/kokoro_model_manager.dart';
+import 'core/local_tts/local_pdf_processor.dart';
 import 'data/db/reader_database.dart';
 import 'data/models/book_models.dart';
 import 'services/audio_player_service.dart';
@@ -208,16 +209,53 @@ class ReaderAppState extends ChangeNotifier {
     return record;
   }
 
-  Future<void> startConversion(BookRecord book) async {
+  Future<void> startConversion(
+    BookRecord book, {
+    int startFromBatchIndex = 0,
+  }) async {
     try {
       await conversionService.convertBook(
         book,
         autoDeleteRuntimeWhenDone: autoShutdownGpu,
+        startFromBatchIndex: startFromBatchIndex,
       );
     } finally {
       await refreshBooks();
       await refreshActiveOwnedRuntimes();
     }
+  }
+
+  /// Pre-extracts the PDF sections/batches locally so the user can browse
+  /// sections and double-tap any section to start generating from there.
+  Future<List<AudioBatchRecord>> ensureBookOutline(BookRecord book) async {
+    final existing = await db.listBatchesForBook(book.id);
+    if (existing.isNotEmpty) return existing;
+
+    final manifest = await LocalPdfProcessor.preparePdfFile(
+      File(book.pdfLocalPath),
+      languageOverride: book.language,
+    );
+    final records = manifest.batches
+        .map(
+          (b) => AudioBatchRecord(
+            bookId: book.id,
+            batchIndex: b.batchIndex,
+            chapterIndex: b.chapterIndex,
+            chapterTitle: b.chapterTitle,
+            previewText: b.chunks.map((c) => c.text).join(' '),
+            status: 'pending',
+          ),
+        )
+        .toList();
+    await db.upsertBatches(records);
+    await db.upsertBook(
+      book.copyWith(
+        language: manifest.language,
+        totalBatches: records.length,
+      ),
+    );
+    await refreshBooks();
+    return records;
   }
 
   void cancelActiveConversion() {

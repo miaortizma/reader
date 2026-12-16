@@ -77,6 +77,7 @@ class ConversionService {
   Future<void> convertBook(
     BookRecord book, {
     bool autoDeleteRuntimeWhenDone = true,
+    int startFromBatchIndex = 0,
   }) async {
     if (_isRunning) {
       throw StateError('Ya hay una conversión en curso.');
@@ -86,7 +87,11 @@ class ConversionService {
 
     final engineOption = TtsEngineOption.fromId(book.ttsEngine);
     if (engineOption.isLocal) {
-      await _convertBookLocally(book, engineOption);
+      await _convertBookLocally(
+        book,
+        engineOption,
+        startFromBatchIndex: startFromBatchIndex,
+      );
       return;
     }
 
@@ -246,7 +251,11 @@ pdf_prepare.prepare_pdf_job(
       );
       await localAudioDir.create(recursive: true);
 
-      for (final batch in mergedBatches) {
+      final orderedBatches = _orderFromBatchIndex(
+        mergedBatches,
+        startFromBatchIndex,
+      );
+      for (final batch in orderedBatches) {
         if (batch.isDone) continue;
         if (_cancelRequested) {
           currentBook = currentBook.copyWith(status: BookStatus.paused);
@@ -296,12 +305,19 @@ tts_runner.synthesize_batch(
             'batch_${batch.batchIndex.toString().padLeft(4, '0')}.ogg';
         final localAudioFile = File(p.join(localAudioDir.path, fileName));
 
+        final rawTimings =
+            (synthJson['chunk_timings'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .map(ChunkTiming.fromJson)
+                .toList();
+
         await fileClient.downloadBinaryFile(remoteAudioPath, localAudioFile);
         await _db.markBatchCompleted(
           bookId: currentBook.id,
           batchIndex: batch.batchIndex,
           localAudioPath: localAudioFile.path,
           durationSec: durationSec,
+          chunkTimings: rawTimings,
         );
 
         completedCount++;
@@ -348,10 +364,18 @@ tts_runner.synthesize_batch(
     }
   }
 
+  static List<T> _orderFromBatchIndex<T>(List<T> items, int startFrom) {
+    if (items.isEmpty || startFrom <= 0 || startFrom >= items.length) {
+      return items;
+    }
+    return [...items.sublist(startFrom), ...items.sublist(0, startFrom)];
+  }
+
   Future<void> _convertBookLocally(
     BookRecord book,
-    TtsEngineOption engineOption,
-  ) async {
+    TtsEngineOption engineOption, {
+    int startFromBatchIndex = 0,
+  }) async {
     var currentBook = book.copyWith(
       status: BookStatus.preparing,
       clearError: true,
@@ -416,7 +440,10 @@ tts_runner.synthesize_batch(
       );
       await localAudioDir.create(recursive: true);
 
-      for (var i = 0; i < manifest.batches.length; i++) {
+      final indices = List<int>.generate(manifest.batches.length, (i) => i);
+      final orderedIndices = _orderFromBatchIndex(indices, startFromBatchIndex);
+
+      for (final i in orderedIndices) {
         final localBatch = manifest.batches[i];
         final record = mergedBatches[i];
         if (record.isDone) continue;
@@ -445,11 +472,16 @@ tts_runner.synthesize_batch(
           outputWavPath: outWavPath,
         );
 
+        final timings = result.chunkTimings
+            .map(ChunkTiming.fromJson)
+            .toList();
+
         await _db.markBatchCompleted(
           bookId: currentBook.id,
           batchIndex: localBatch.batchIndex,
           localAudioPath: result.outputPath,
           durationSec: result.durationSec,
+          chunkTimings: timings,
         );
 
         completedCount++;

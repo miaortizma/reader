@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 class VoiceOption {
   const VoiceOption(this.id, this.label);
   final String id;
@@ -236,6 +238,32 @@ class BookRecord {
   }
 }
 
+class ChunkTiming {
+  const ChunkTiming({
+    required this.startSec,
+    required this.endSec,
+    required this.text,
+  });
+
+  final double startSec;
+  final double endSec;
+  final String text;
+
+  Map<String, dynamic> toJson() => {
+    'start_sec': startSec,
+    'end_sec': endSec,
+    'text': text,
+  };
+
+  factory ChunkTiming.fromJson(Map<String, dynamic> json) {
+    return ChunkTiming(
+      startSec: ((json['start_sec'] as num?) ?? 0).toDouble(),
+      endSec: ((json['end_sec'] as num?) ?? 0).toDouble(),
+      text: json['text'] as String? ?? '',
+    );
+  }
+}
+
 class AudioBatchRecord {
   const AudioBatchRecord({
     required this.bookId,
@@ -246,6 +274,7 @@ class AudioBatchRecord {
     this.durationSec = 0.0,
     this.status = 'pending',
     this.previewText = '',
+    this.chunkTimings = const [],
   });
 
   final String bookId;
@@ -256,8 +285,13 @@ class AudioBatchRecord {
   final double durationSec;
   final String status;
   final String previewText;
+  final List<ChunkTiming> chunkTimings;
 
   bool get isDone => status == 'done' && localAudioPath != null;
+
+  String get fullText => chunkTimings.isNotEmpty
+      ? chunkTimings.map((c) => c.text).join(' ')
+      : previewText;
 
   Map<String, Object?> toMap() => {
     'book_id': bookId,
@@ -268,9 +302,26 @@ class AudioBatchRecord {
     'duration_sec': durationSec,
     'status': status,
     'preview_text': previewText,
+    'chunk_timings_json': chunkTimings.isEmpty
+        ? ''
+        : jsonEncode(chunkTimings.map((c) => c.toJson()).toList()),
   };
 
   factory AudioBatchRecord.fromMap(Map<String, Object?> map) {
+    final rawTimings = map['chunk_timings_json'] as String? ?? '';
+    final timings = <ChunkTiming>[];
+    if (rawTimings.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawTimings);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              timings.add(ChunkTiming.fromJson(item));
+            }
+          }
+        }
+      } catch (_) {}
+    }
     return AudioBatchRecord(
       bookId: map['book_id'] as String,
       batchIndex: (map['batch_index'] as int?) ?? 0,
@@ -280,6 +331,7 @@ class AudioBatchRecord {
       durationSec: ((map['duration_sec'] as num?) ?? 0).toDouble(),
       status: map['status'] as String? ?? 'pending',
       previewText: map['preview_text'] as String? ?? '',
+      chunkTimings: timings,
     );
   }
 }
