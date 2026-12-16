@@ -10,6 +10,7 @@ import 'core/auth/colab_auth_service.dart';
 import 'core/colab/colab_models.dart';
 import 'core/colab/mcp_client.dart';
 import 'core/colab/runtime_manager.dart';
+import 'core/local_tts/kokoro_model_manager.dart';
 import 'data/db/reader_database.dart';
 import 'data/models/book_models.dart';
 import 'services/audio_player_service.dart';
@@ -21,6 +22,7 @@ class ReaderAppState extends ChangeNotifier {
     ColabAuthService? authService,
     ColabMcpClient? mcpClient,
     ColabRuntimeManager? runtimeManager,
+    KokoroModelManager? kokoroModelManager,
     ConversionService? conversionService,
     AudioPlayerService? playerService,
   }) {
@@ -34,12 +36,14 @@ class ReaderAppState extends ChangeNotifier {
           mcpClient: this.mcpClient,
           ownedStore: this.db,
         );
+    this.kokoroModelManager = kokoroModelManager ?? KokoroModelManager();
     this.conversionService =
         conversionService ??
         ConversionService(
           db: this.db,
           mcpClient: this.mcpClient,
           runtimeManager: this.runtimeManager,
+          kokoroModelManager: this.kokoroModelManager,
         );
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
@@ -55,6 +59,7 @@ class ReaderAppState extends ChangeNotifier {
   late final ColabAuthService authService;
   late final ColabMcpClient mcpClient;
   late final ColabRuntimeManager runtimeManager;
+  late final KokoroModelManager kokoroModelManager;
   late final ConversionService conversionService;
   late final AudioPlayerService playerService;
 
@@ -68,6 +73,10 @@ class ReaderAppState extends ChangeNotifier {
   bool isLoading = true;
   bool isSigningIn = false;
   bool autoShutdownGpu = true;
+  bool localKokoroReady = false;
+  bool isDownloadingLocalModel = false;
+  String? localModelStatus;
+  double? localModelProgress;
 
   Future<void> initialize() async {
     isLoading = true;
@@ -75,6 +84,7 @@ class ReaderAppState extends ChangeNotifier {
     try {
       authConfig = await authService.loadConfig();
       credentials = await authService.loadCredentials();
+      localKokoroReady = await kokoroModelManager.isModelReady();
       books = await db.listBooks();
       if (credentials != null) {
         await refreshActiveOwnedRuntimes();
@@ -85,6 +95,40 @@ class ReaderAppState extends ChangeNotifier {
       isLoading = false;
       notifyListeners();
     }
+  }
+
+  Future<void> refreshLocalModelStatus() async {
+    localKokoroReady = await kokoroModelManager.isModelReady();
+    notifyListeners();
+  }
+
+  Future<void> downloadLocalKokoroModel() async {
+    if (isDownloadingLocalModel) return;
+    isDownloadingLocalModel = true;
+    localModelStatus = 'Iniciando descarga...';
+    localModelProgress = 0.0;
+    notifyListeners();
+    try {
+      await kokoroModelManager.ensureModelReady(
+        onProgress: (status, progress) {
+          localModelStatus = status;
+          localModelProgress = progress;
+          notifyListeners();
+        },
+      );
+      localKokoroReady = true;
+    } finally {
+      isDownloadingLocalModel = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteLocalKokoroModel() async {
+    await kokoroModelManager.deleteModel();
+    localKokoroReady = false;
+    localModelStatus = null;
+    localModelProgress = null;
+    notifyListeners();
   }
 
   Future<void> refreshBooks() async {

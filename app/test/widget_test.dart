@@ -26,7 +26,8 @@ void main() {
     await tester.tap(find.text('Colab GPU'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Ajustes de Google Colab'), findsOneWidget);
+    expect(find.text('Ajustes de Motores TTS'), findsOneWidget);
+    expect(find.text('Kokoro-82M Local (Offline)'), findsOneWidget);
     expect(find.byType(FilledButton), findsWidgets);
   });
 }

@@ -42,6 +42,10 @@ android {
         versionName = flutter.versionName
     }
 
+    androidResources {
+        noCompress += listOf("onnx", "bin", "txt", "fst")
+    }
+
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
             create("release") {

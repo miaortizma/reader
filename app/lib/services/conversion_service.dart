@@ -11,6 +11,9 @@ import '../core/colab/colab_models.dart';
 import '../core/colab/file_client.dart';
 import '../core/colab/mcp_client.dart';
 import '../core/colab/runtime_manager.dart';
+import '../core/local_tts/kokoro_model_manager.dart';
+import '../core/local_tts/local_kokoro_tts_service.dart';
+import '../core/local_tts/local_pdf_processor.dart';
 import '../data/db/reader_database.dart';
 import '../data/models/book_models.dart';
 
@@ -42,15 +45,21 @@ class ConversionService {
     required this._db,
     required ColabMcpClient mcpClient,
     required this._runtimeManager,
+    KokoroModelManager? kokoroModelManager,
+    LocalKokoroTtsService? localKokoroService,
     Future<String> Function(String assetPath)? assetLoader,
     Future<Directory> Function()? docsDirProvider,
   }) : _mcp = mcpClient,
+       _kokoroModelManager = kokoroModelManager ?? KokoroModelManager(),
+       _localKokoroService = localKokoroService ?? LocalKokoroTtsService(),
        _assetLoader = assetLoader ?? rootBundle.loadString,
        _docsDirProvider = docsDirProvider ?? getApplicationDocumentsDirectory;
 
   final ReaderDatabase _db;
   final ColabMcpClient _mcp;
   final ColabRuntimeManager _runtimeManager;
+  final KokoroModelManager _kokoroModelManager;
+  final LocalKokoroTtsService _localKokoroService;
   final Future<String> Function(String assetPath) _assetLoader;
   final Future<Directory> Function() _docsDirProvider;
 
@@ -74,6 +83,12 @@ class ConversionService {
     }
     _isRunning = true;
     _cancelRequested = false;
+
+    final engineOption = TtsEngineOption.fromId(book.ttsEngine);
+    if (engineOption.isLocal) {
+      await _convertBookLocally(book, engineOption);
+      return;
+    }
 
     String? ownedRuntimeName;
     var currentBook = book.copyWith(
@@ -108,7 +123,6 @@ class ConversionService {
       );
 
       // 2. Bootstrap Python dependencies and remote workspace once per runtime.
-      final engineOption = TtsEngineOption.fromId(currentBook.ttsEngine);
       _emit(
         currentBook,
         'Preparando entorno (${engineOption.label}) en ${runtime.runtimeSpec?.accelerator ?? "GPU"}...',
@@ -329,6 +343,141 @@ tts_runner.synthesize_batch(
           // Leave owned record in SQLite so the UI kill-switch banner surfaces it.
         }
       }
+      await _safeDisableWakelock();
+      _isRunning = false;
+    }
+  }
+
+  Future<void> _convertBookLocally(
+    BookRecord book,
+    TtsEngineOption engineOption,
+  ) async {
+    var currentBook = book.copyWith(
+      status: BookStatus.preparing,
+      clearError: true,
+    );
+    await _db.upsertBook(currentBook);
+    _emit(currentBook, 'Verificando modelo local Kokoro-82M INT8...');
+
+    try {
+      await _safeEnableWakelock();
+
+      final modelPaths = await _kokoroModelManager.ensureModelReady(
+        onProgress: (status, _) => _emit(currentBook, status),
+      );
+
+      _emit(currentBook, 'Extrayendo texto del PDF localmente...');
+      final manifest = await LocalPdfProcessor.preparePdfFile(
+        File(currentBook.pdfLocalPath),
+        languageOverride: currentBook.language,
+      );
+
+      final detectedLang = manifest.language;
+      final resolvedVoice = currentBook.voice.isNotEmpty
+          ? currentBook.voice
+          : engineOption.defaultVoiceFor(detectedLang);
+
+      final existingBatches = await _db.listBatchesForBook(currentBook.id);
+      final existingByIndex = {
+        for (final b in existingBatches) b.batchIndex: b,
+      };
+
+      final mergedBatches = manifest.batches.map((b) {
+        final prev = existingByIndex[b.batchIndex];
+        if (prev != null &&
+            prev.isDone &&
+            File(prev.localAudioPath!).existsSync()) {
+          return prev;
+        }
+        return AudioBatchRecord(
+          bookId: currentBook.id,
+          batchIndex: b.batchIndex,
+          chapterIndex: b.chapterIndex,
+          chapterTitle: b.chapterTitle,
+          previewText: b.previewText,
+          status: 'pending',
+        );
+      }).toList();
+      await _db.upsertBatches(mergedBatches);
+
+      var completedCount = mergedBatches.where((b) => b.isDone).length;
+      currentBook = currentBook.copyWith(
+        language: detectedLang,
+        voice: resolvedVoice,
+        status: BookStatus.converting,
+        totalBatches: mergedBatches.length,
+        completedBatches: completedCount,
+      );
+      await _db.upsertBook(currentBook);
+
+      final docsDir = await _docsDirProvider();
+      final localAudioDir = Directory(
+        p.join(docsDir.path, 'books', currentBook.id, 'audio'),
+      );
+      await localAudioDir.create(recursive: true);
+
+      for (var i = 0; i < manifest.batches.length; i++) {
+        final localBatch = manifest.batches[i];
+        final record = mergedBatches[i];
+        if (record.isDone) continue;
+
+        if (_cancelRequested) {
+          currentBook = currentBook.copyWith(status: BookStatus.paused);
+          await _db.upsertBook(currentBook);
+          _emit(currentBook, 'Conversión local pausada por el usuario.');
+          return;
+        }
+
+        _emit(
+          currentBook,
+          'Sintetizando en tu celular: lote ${localBatch.batchIndex + 1}/${manifest.batches.length} (${localBatch.chapterTitle})...',
+        );
+
+        final fileName =
+            'batch_${localBatch.batchIndex.toString().padLeft(4, '0')}.wav';
+        final outWavPath = p.join(localAudioDir.path, fileName);
+
+        final result = await _localKokoroService.synthesizeBatch(
+          modelPaths: modelPaths,
+          chunkTexts: localBatch.chunks.map((c) => c.text).toList(),
+          language: detectedLang,
+          voice: resolvedVoice,
+          outputWavPath: outWavPath,
+        );
+
+        await _db.markBatchCompleted(
+          bookId: currentBook.id,
+          batchIndex: localBatch.batchIndex,
+          localAudioPath: result.outputPath,
+          durationSec: result.durationSec,
+        );
+
+        completedCount++;
+        currentBook = currentBook.copyWith(
+          completedBatches: completedCount,
+          status: completedCount >= mergedBatches.length
+              ? BookStatus.ready
+              : BookStatus.converting,
+        );
+        await _db.upsertBook(currentBook);
+        _emit(
+          currentBook,
+          'Lote ${localBatch.batchIndex + 1}/${mergedBatches.length} listo offline.',
+        );
+      }
+
+      currentBook = currentBook.copyWith(status: BookStatus.ready);
+      await _db.upsertBook(currentBook);
+      _emit(currentBook, '¡Audiolibro listo para escuchar offline!');
+    } catch (e) {
+      currentBook = currentBook.copyWith(
+        status: BookStatus.error,
+        errorMessage: e.toString(),
+      );
+      await _db.upsertBook(currentBook);
+      _emit(currentBook, 'Error en conversión local', error: e.toString());
+      rethrow;
+    } finally {
       await _safeDisableWakelock();
       _isRunning = false;
     }

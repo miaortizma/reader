@@ -21,7 +21,7 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
   final _voiceController = TextEditingController();
 
   File? _selectedFile;
-  TtsEngineOption _selectedEngine = TtsEngineOption.kokoro;
+  TtsEngineOption _selectedEngine = TtsEngineOption.kokoroLocal;
   String _selectedLanguage = 'auto';
   bool _startImmediately = true;
   bool _submitting = false;
@@ -128,7 +128,7 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
             DropdownButtonFormField<TtsEngineOption>(
               initialValue: _selectedEngine,
               decoration: const InputDecoration(
-                labelText: 'Motor TTS en Colab GPU',
+                labelText: 'Motor TTS',
                 border: OutlineInputBorder(),
               ),
               items: TtsEngineOption.values
@@ -161,7 +161,11 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
             const SizedBox(height: 8),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Convertir ahora en Colab GPU'),
+              title: Text(
+                _selectedEngine.isLocal
+                    ? 'Convertir ahora en tu celular (offline)'
+                    : 'Convertir ahora en Colab GPU',
+              ),
               value: _startImmediately,
               onChanged: (v) => setState(() => _startImmediately = v),
             ),

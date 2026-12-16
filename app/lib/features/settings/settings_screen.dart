@@ -178,10 +178,124 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final colorScheme = Theme.of(context).colorScheme;
 
         return Scaffold(
-          appBar: AppBar(title: const Text('Ajustes de Google Colab')),
+          appBar: AppBar(title: const Text('Ajustes de Motores TTS')),
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            widget.appState.localKokoroReady
+                                ? Icons.offline_pin
+                                : Icons.download_for_offline_outlined,
+                            color: widget.appState.localKokoroReady
+                                ? colorScheme.primary
+                                : colorScheme.outline,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Kokoro-82M Local (Offline)',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        widget.appState.localKokoroReady
+                            ? 'Modelo INT8 descargado (~132 MB). Listo para convertir PDFs 100% offline en tu celular sin Google Colab.'
+                            : 'Descarga el modelo cuantizado INT8 (~132 MB) una sola vez para convertir PDFs directamente en tu celular sin internet.',
+                      ),
+                      if (widget.appState.isDownloadingLocalModel) ...[
+                        const SizedBox(height: 12),
+                        LinearProgressIndicator(
+                          value: widget.appState.localModelProgress,
+                        ),
+                        if (widget.appState.localModelStatus != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.appState.localModelStatus!,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ],
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (!widget.appState.localKokoroReady)
+                            FilledButton.icon(
+                              onPressed: widget.appState.isDownloadingLocalModel
+                                  ? null
+                                  : () async {
+                                      try {
+                                        await widget.appState
+                                            .downloadLocalKokoroModel();
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                            ..clearSnackBars()
+                                            ..showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'Modelo Kokoro-82M INT8 listo offline.',
+                                                ),
+                                              ),
+                                            );
+                                        }
+                                      } catch (e) {
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                            ..clearSnackBars()
+                                            ..showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  'Error descargando modelo: $e',
+                                                ),
+                                              ),
+                                            );
+                                        }
+                                      }
+                                    },
+                              icon: const Icon(Icons.download),
+                              label: const Text('Descargar modelo (~132 MB)'),
+                            )
+                          else
+                            OutlinedButton.icon(
+                              onPressed: widget.appState.isDownloadingLocalModel
+                                  ? null
+                                  : () async {
+                                      await widget.appState
+                                          .deleteLocalKokoroModel();
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context)
+                                          ..clearSnackBars()
+                                          ..showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Modelo local eliminado.',
+                                              ),
+                                            ),
+                                          );
+                                      }
+                                    },
+                              icon: const Icon(Icons.delete_outline),
+                              label: const Text('Eliminar modelo'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),

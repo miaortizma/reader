@@ -1,24 +1,33 @@
 enum TtsEngineOption {
-  qwen3(
-    id: 'qwen3',
-    label: 'Qwen3-TTS 0.6B',
-    subtitle: 'Recomendado para español y multilingüe (Apache 2.0)',
-    defaultVoiceEs: 'Serena',
-    defaultVoiceEn: 'Ryan',
-    pipPackages: ['qwen-tts', 'soundfile'],
+  kokoroLocal(
+    id: 'kokoro_local',
+    label: 'Kokoro-82M Local (Offline)',
+    subtitle: '100% offline en tu celular (INT8, sin Colab ni login)',
+    defaultVoiceEs: 'ef_dora',
+    defaultVoiceEn: 'af_heart',
+    pipPackages: [],
+    isLocal: true,
   ),
   kokoro(
     id: 'kokoro',
-    label: 'Kokoro-82M',
-    subtitle: 'Ultra-rápido en T4, excelente en inglés (Apache 2.0)',
+    label: 'Kokoro-82M (Colab GPU)',
+    subtitle: 'En tu GPU de Google Colab (Apache 2.0)',
     defaultVoiceEs: 'ef_dora',
     defaultVoiceEn: 'af_heart',
     pipPackages: ['kokoro-onnx', 'soundfile'],
   ),
+  qwen3(
+    id: 'qwen3',
+    label: 'Qwen3-TTS 0.6B (Colab GPU)',
+    subtitle: 'Alta naturalidad en español y multilingüe (Colab GPU)',
+    defaultVoiceEs: 'Serena',
+    defaultVoiceEn: 'Ryan',
+    pipPackages: ['qwen-tts', 'soundfile'],
+  ),
   chatterbox(
     id: 'chatterbox',
-    label: 'Chatterbox Multilingual',
-    subtitle: 'Expresivo, 23 idiomas incluyendo español (MIT)',
+    label: 'Chatterbox Multilingual (Colab GPU)',
+    subtitle: 'Expresivo, 23 idiomas incluyendo español (Colab GPU)',
     defaultVoiceEs: '',
     defaultVoiceEn: '',
     pipPackages: ['chatterbox-tts', 'soundfile'],
@@ -31,6 +40,7 @@ enum TtsEngineOption {
     required this.defaultVoiceEs,
     required this.defaultVoiceEn,
     required this.pipPackages,
+    this.isLocal = false,
   });
 
   final String id;
@@ -39,6 +49,7 @@ enum TtsEngineOption {
   final String defaultVoiceEs;
   final String defaultVoiceEn;
   final List<String> pipPackages;
+  final bool isLocal;
 
   String defaultVoiceFor(String language) =>
       language.toLowerCase().startsWith('en') ? defaultVoiceEn : defaultVoiceEs;
@@ -46,7 +57,7 @@ enum TtsEngineOption {
   static TtsEngineOption fromId(String id) {
     return TtsEngineOption.values.firstWhere(
       (e) => e.id == id,
-      orElse: () => TtsEngineOption.kokoro,
+      orElse: () => TtsEngineOption.kokoroLocal,
     );
   }
 }
@@ -160,7 +171,7 @@ class BookRecord {
       title: map['title'] as String,
       pdfLocalPath: map['pdf_local_path'] as String,
       language: map['language'] as String? ?? 'auto',
-      ttsEngine: map['tts_engine'] as String? ?? 'kokoro',
+      ttsEngine: map['tts_engine'] as String? ?? 'kokoro_local',
       voice: map['voice'] as String? ?? '',
       status: BookStatus.fromName(map['status'] as String? ?? 'queued'),
       totalBatches: (map['total_batches'] as int?) ?? 0,
