@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
@@ -121,14 +122,46 @@ class LocalPdfProcessor {
   );
   static final _tocLeaderRe = RegExp(r'\.{3,}\s*\d+\s*$');
 
-  /// Extracts text and hierarchical Table of Contents from [pdfFile] locally.
+  static final _manifestCache = <String, LocalPdfManifest>{};
+
+  static void clearCacheForPath(String pdfPath) {
+    _manifestCache.removeWhere((k, _) => k.startsWith('$pdfPath|'));
+  }
+
+  /// Extracts text and hierarchical Table of Contents from [pdfFile] locally
+  /// inside a background [Isolate], caching the manifest in memory for instant
+  /// section jumps without re-parsing the PDF.
   static Future<LocalPdfManifest> preparePdfFile(
     File pdfFile, {
     String languageOverride = 'auto',
-    int chunksPerBatch = 4,
-    int maxChunkChars = 320,
+    int chunksPerBatch = 1,
+    int maxChunkChars = 220,
   }) async {
-    final bytes = await pdfFile.readAsBytes();
+    final cacheKey =
+        '${pdfFile.path}|$languageOverride|$chunksPerBatch|$maxChunkChars';
+    final cached = _manifestCache[cacheKey];
+    if (cached != null) return cached;
+
+    final path = pdfFile.path;
+    final manifest = await Isolate.run(
+      () => _preparePdfFileSync(
+        path: path,
+        languageOverride: languageOverride,
+        chunksPerBatch: chunksPerBatch,
+        maxChunkChars: maxChunkChars,
+      ),
+    );
+    _manifestCache[cacheKey] = manifest;
+    return manifest;
+  }
+
+  static LocalPdfManifest _preparePdfFileSync({
+    required String path,
+    required String languageOverride,
+    required int chunksPerBatch,
+    required int maxChunkChars,
+  }) {
+    final bytes = File(path).readAsBytesSync();
     final document = PdfDocument(inputBytes: bytes);
     try {
       final pageCount = document.pages.count;

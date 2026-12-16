@@ -29,6 +29,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   String _searchQuery = '';
   final Set<int> _expandedTocIndices = {};
   int? _pendingAutoPlayBatchIndex;
+  int? _viewingBatchIndex;
 
   static const _speeds = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -111,40 +112,43 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _jumpOrGenerateBatch(AudioBatchRecord batch) async {
+    // Immediately open the Reader view so the user can read the text right away
+    // even while the first sentence's audio is being generated.
+    setState(() {
+      _viewingBatchIndex = batch.batchIndex;
+      _showSectionsView = false;
+    });
+
     if (batch.isDone) {
       final playableIdx = widget.appState.playerService.loadedBatches
           .indexWhere((b) => b.batchIndex == batch.batchIndex);
       if (playableIdx >= 0) {
+        _pendingAutoPlayBatchIndex = null;
         await widget.appState.playerService.seekToBatch(playableIdx);
         widget.appState.playerService.player.play();
-        setState(() => _showSectionsView = false);
       }
       return;
     }
 
+    _pendingAutoPlayBatchIndex = batch.batchIndex;
+
     if (widget.appState.conversionService.isRunning) {
+      final redirected = widget.appState.conversionService.prioritizeBatch(
+        widget.book.id,
+        batch.batchIndex,
+      );
+      if (redirected) return;
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(
           const SnackBar(
             content: Text(
-              'Ya hay una generación en curso. Páusala primero para saltar a otra sección.',
+              'Ya hay otro libro generándose. Páusalo primero para iniciar este.',
             ),
           ),
         );
       return;
     }
-
-    _pendingAutoPlayBatchIndex = batch.batchIndex;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            'Generando desde sección ${batch.batchIndex + 1} (${batch.chapterTitle})...',
-          ),
-        ),
-      );
 
     final latestBook = widget.appState.books.firstWhere(
       (b) => b.id == widget.book.id,
@@ -234,7 +238,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     ),
                   ),
                 Expanded(
-                  child: _showSectionsView || !hasPlayable
+                  child: (_showSectionsView || (!hasPlayable && _viewingBatchIndex == null))
                       ? _buildSectionsList(context)
                       : _buildKaraokeReader(context, player),
                 ),
@@ -251,42 +255,95 @@ class _PlayerScreenState extends State<PlayerScreen> {
       builder: (context, idxSnap) {
         final idx = idxSnap.data ?? 0;
         final playable = widget.appState.playerService.loadedBatches;
-        final current =
-            (idx >= 0 && idx < playable.length) ? playable[idx] : null;
-        if (current == null) {
-          return const Center(child: Text('Selecciona una sección para escuchar.'));
+        AudioBatchRecord? current;
+        var waitingForAudio = false;
+
+        if (_pendingAutoPlayBatchIndex != null) {
+          final target = _batchByIndex(_pendingAutoPlayBatchIndex!);
+          if (target != null && !target.isDone) {
+            current = target;
+            waitingForAudio = true;
+          }
         }
+        current ??= (idx >= 0 && idx < playable.length) ? playable[idx] : null;
+        if (current == null && _viewingBatchIndex != null) {
+          current = _batchByIndex(_viewingBatchIndex!);
+          waitingForAudio = current != null && !current.isDone;
+        }
+        if (current == null) {
+          return const Center(
+            child: Text('Selecciona una sección para empezar a leer y escuchar.'),
+          );
+        }
+
+        // Gather the next few upcoming fragments of the same chapter so the
+        // reader screen feels like a full book page even during streaming.
+        final upcoming = _batches
+            .where(
+              (b) =>
+                  b.batchIndex > current!.batchIndex &&
+                  b.batchIndex <= current.batchIndex + 4 &&
+                  b.chapterIndex == current.chapterIndex,
+            )
+            .toList();
 
         return StreamBuilder<Duration>(
           stream: player.positionStream,
           builder: (context, posSnap) {
             final posSec = (posSnap.data ?? Duration.zero).inMilliseconds / 1000.0;
-            final timings = current.chunkTimings;
+            final timings = waitingForAudio ? const <ChunkTiming>[] : current!.chunkTimings;
 
             return ListView(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
               children: [
                 Text(
-                  current.chapterTitle,
+                  current!.chapterTitle,
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     color: colorScheme.primary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  'Sección ${current.batchIndex + 1} de ${_batches.length}',
-                  style: Theme.of(context).textTheme.bodySmall,
+                Row(
+                  children: [
+                    Text(
+                      'Fragmento ${current.batchIndex + 1} de ${_batches.length}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    if (waitingForAudio) ...[
+                      const SizedBox(width: 10),
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Generando audio...',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 16),
                 if (timings.isEmpty)
-                  Text(
-                    current.fullText.isNotEmpty
-                        ? current.fullText
-                        : 'Reproduciendo audio...',
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontSize: 21,
-                      height: 1.55,
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primaryContainer.withAlpha(75),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      current.fullText.isNotEmpty
+                          ? current.fullText
+                          : 'Preparando lectura...',
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        fontSize: 21,
+                        height: 1.55,
+                      ),
                     ),
                   )
                 else
@@ -317,6 +374,32 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       ),
                     );
                   }),
+                if (upcoming.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  ...upcoming.map(
+                    (nextBatch) => Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => _jumpOrGenerateBatch(nextBatch),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            nextBatch.fullText,
+                            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                              fontSize: 20,
+                              height: 1.55,
+                              color: colorScheme.onSurface.withAlpha(165),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             );
           },
@@ -471,8 +554,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
               Expanded(
                 child: Text(
                   useToc
-                      ? '${_tocSourceLabel(_tocEntries)} • Toca o haz doble toque para saltar y generar.'
-                      : 'Haz doble toque en cualquier lote para generarlo y escucharlo al instante.',
+                      ? '${_tocSourceLabel(_tocEntries)} • Toca cualquier capítulo para abrir el lector.'
+                      : 'Toca cualquier fragmento para abrir el lector y reproducir en vivo.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
@@ -629,21 +712,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         ),
                     ],
                   ),
-                  onTap: () {
-                    if (firstBatch != null && firstBatch.isDone) {
-                      _jumpOrGenerateBatch(firstBatch);
-                    } else if (chapterBatches.length > 1) {
-                      setState(() {
-                        if (isExpanded) {
-                          _expandedTocIndices.remove(tocIdx);
-                        } else {
-                          _expandedTocIndices.add(tocIdx);
-                        }
-                      });
-                    } else if (firstBatch != null) {
-                      _jumpOrGenerateBatch(firstBatch);
-                    }
-                  },
+                  onTap: firstBatch == null
+                      ? null
+                      : () => _jumpOrGenerateBatch(firstBatch),
                 ),
               ),
             ),
@@ -679,7 +750,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       ),
                       trailing: batch.isDone
                           ? Text('${batch.durationSec.round()}s')
-                          : const Text('Doble toque'),
+                          : Icon(
+                              Icons.play_arrow_rounded,
+                              size: 20,
+                              color: colorScheme.primary,
+                            ),
                       onTap: () => _jumpOrGenerateBatch(batch),
                     ),
                   ),
@@ -739,8 +814,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
             ),
             trailing: batch.isDone
                 ? Text('${batch.durationSec.round()}s')
-                : const Text('Doble toque'),
-            onTap: batch.isDone ? () => _jumpOrGenerateBatch(batch) : null,
+                : Icon(
+                    Icons.play_arrow_rounded,
+                    size: 20,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+            onTap: () => _jumpOrGenerateBatch(batch),
           ),
         );
       },

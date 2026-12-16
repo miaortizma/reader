@@ -68,10 +68,22 @@ class ConversionService {
 
   bool _cancelRequested = false;
   bool _isRunning = false;
+  String? _activeBookId;
+  int? _priorityBatchIndex;
+
   bool get isRunning => _isRunning;
+  String? get activeBookId => _activeBookId;
 
   void requestCancel() {
     _cancelRequested = true;
+  }
+
+  /// Dynamically reprioritizes the active conversion queue so the requested
+  /// [batchIndex] (and subsequent batches) are synthesized immediately next.
+  bool prioritizeBatch(String bookId, int batchIndex) {
+    if (!_isRunning || _activeBookId != bookId) return false;
+    _priorityBatchIndex = batchIndex;
+    return true;
   }
 
   Future<void> convertBook(
@@ -80,9 +92,15 @@ class ConversionService {
     int startFromBatchIndex = 0,
   }) async {
     if (_isRunning) {
+      if (_activeBookId == book.id) {
+        _priorityBatchIndex = startFromBatchIndex;
+        return;
+      }
       throw StateError('Ya hay una conversión en curso.');
     }
     _isRunning = true;
+    _activeBookId = book.id;
+    _priorityBatchIndex = null;
     _cancelRequested = false;
 
     final engineOption = TtsEngineOption.fromId(book.ttsEngine);
@@ -361,6 +379,8 @@ tts_runner.synthesize_batch(
       }
       await _safeDisableWakelock();
       _isRunning = false;
+      _activeBookId = null;
+      _priorityBatchIndex = null;
     }
   }
 
@@ -441,13 +461,32 @@ tts_runner.synthesize_batch(
       );
       await localAudioDir.create(recursive: true);
 
-      final indices = List<int>.generate(manifest.batches.length, (i) => i);
-      final orderedIndices = _orderFromBatchIndex(indices, startFromBatchIndex);
+      final doneIndices = <int>{
+        for (final b in mergedBatches)
+          if (b.isDone) b.batchIndex,
+      };
+      final queue = _orderFromBatchIndex(
+        List<int>.generate(manifest.batches.length, (i) => i),
+        startFromBatchIndex,
+      ).where((idx) => !doneIndices.contains(idx)).toList();
 
-      for (final i in orderedIndices) {
+      while (queue.isNotEmpty) {
+        if (_priorityBatchIndex != null) {
+          final jumpTo = _priorityBatchIndex!;
+          _priorityBatchIndex = null;
+          final reordered = _orderFromBatchIndex(
+            List<int>.generate(manifest.batches.length, (i) => i),
+            jumpTo,
+          ).where((idx) => !doneIndices.contains(idx)).toList();
+          queue
+            ..clear()
+            ..addAll(reordered);
+          if (queue.isEmpty) break;
+        }
+
+        final i = queue.removeAt(0);
+        if (doneIndices.contains(i)) continue;
         final localBatch = manifest.batches[i];
-        final record = mergedBatches[i];
-        if (record.isDone) continue;
 
         if (_cancelRequested) {
           currentBook = currentBook.copyWith(status: BookStatus.paused);
@@ -458,7 +497,7 @@ tts_runner.synthesize_batch(
 
         _emit(
           currentBook,
-          'Sintetizando en tu celular: lote ${localBatch.batchIndex + 1}/${manifest.batches.length} (${localBatch.chapterTitle})...',
+          'Sintetizando: ${localBatch.chapterTitle} (${localBatch.batchIndex + 1}/${manifest.batches.length})...',
         );
 
         final fileName =
@@ -485,7 +524,8 @@ tts_runner.synthesize_batch(
           chunkTimings: timings,
         );
 
-        completedCount++;
+        doneIndices.add(localBatch.batchIndex);
+        completedCount = doneIndices.length;
         currentBook = currentBook.copyWith(
           completedBatches: completedCount,
           status: completedCount >= mergedBatches.length
@@ -495,7 +535,7 @@ tts_runner.synthesize_batch(
         await _db.upsertBook(currentBook);
         _emit(
           currentBook,
-          'Lote ${localBatch.batchIndex + 1}/${mergedBatches.length} listo offline.',
+          'Fragmento ${localBatch.batchIndex + 1}/${mergedBatches.length} listo.',
         );
       }
 
@@ -513,6 +553,8 @@ tts_runner.synthesize_batch(
     } finally {
       await _safeDisableWakelock();
       _isRunning = false;
+      _activeBookId = null;
+      _priorityBatchIndex = null;
     }
   }
 
@@ -591,6 +633,7 @@ print("<<<READER_JSON_END>>>")
   }
 
   void dispose() {
+    _localKokoroService.dispose();
     _progressController.close();
   }
 }

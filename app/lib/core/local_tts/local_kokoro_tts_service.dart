@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -22,9 +23,14 @@ class LocalSynthesisResult {
 }
 
 /// Runs quantized Kokoro-82M INT8 (`sherpa_onnx >= 2.0.4`, ONNX Runtime 1.24.4+)
-/// completely offline inside a background Dart [Isolate] tuned for flagship
-/// Android ARM64 CPUs (such as Galaxy S25 Ultra / Snapdragon 8 Elite).
+/// completely offline inside a **persistent warm background Dart [Isolate]**.
+/// Keeping `OfflineTts` alive across batches eliminates the 3-6s ONNX model
+/// reload overhead on every batch and makes double-tap section jumps snappy.
 class LocalKokoroTtsService {
+  Isolate? _workerIsolate;
+  SendPort? _workerSendPort;
+  Future<SendPort>? _startingFuture;
+
   /// Speaker ID (`sid`) map for `kokoro-int8-multi-lang-v1_0` (53 speakers).
   static const Map<String, int> speakerNameToSid = {
     'af_alloy': 0,
@@ -75,21 +81,54 @@ class LocalKokoroTtsService {
     return language.toLowerCase().startsWith('en') ? 3 : 28; // af_heart / ef_dora
   }
 
+  Future<SendPort> _ensureWorker() {
+    if (_workerSendPort != null) return Future.value(_workerSendPort!);
+    if (_startingFuture != null) return _startingFuture!;
+
+    final completer = Completer<SendPort>();
+    _startingFuture = completer.future;
+
+    final readyPort = ReceivePort();
+    Isolate.spawn(_kokoroWorkerEntry, readyPort.sendPort).then((iso) {
+      _workerIsolate = iso;
+      readyPort.first.then((msg) {
+        readyPort.close();
+        if (msg is SendPort) {
+          _workerSendPort = msg;
+          completer.complete(msg);
+        } else {
+          _startingFuture = null;
+          completer.completeError(
+            StateError('El worker de Kokoro no devolvió un SendPort válido.'),
+          );
+        }
+      });
+    }).catchError((Object e, StackTrace st) {
+      readyPort.close();
+      _startingFuture = null;
+      completer.completeError(e, st);
+    });
+
+    return completer.future;
+  }
+
   /// Synthesizes [chunkTexts] into a single WAV file at [outputWavPath] inside
-  /// a background isolate so the Flutter UI stays responsive at 60/120fps.
+  /// the persistent warm background isolate.
   Future<LocalSynthesisResult> synthesizeBatch({
     required KokoroModelPaths modelPaths,
     required List<String> chunkTexts,
     required String language,
     required String voice,
     required String outputWavPath,
-    int numThreads = 4,
+    int numThreads = 6,
     double speed = 1.0,
-    int pauseMs = 300,
+    int pauseMs = 260,
   }) async {
     final sid = resolveSpeakerId(voice: voice, language: language);
     final isSpanish = language.toLowerCase().startsWith('es');
+    final sendPort = await _ensureWorker();
 
+    final replyPort = ReceivePort();
     final req = _IsolateSynthesisRequest(
       modelPath: modelPaths.modelPath,
       voicesPath: modelPaths.voicesPath,
@@ -103,10 +142,39 @@ class LocalKokoroTtsService {
       numThreads: numThreads,
       speed: speed,
       pauseMs: pauseMs,
+      replyPort: replyPort.sendPort,
     );
 
-    return Isolate.run(() => _runBatchInIsolate(req));
+    sendPort.send(req);
+    final response = await replyPort.first;
+    replyPort.close();
+
+    if (response is LocalSynthesisResult) {
+      return response;
+    }
+    if (response is _IsolateErrorResponse) {
+      throw StateError(response.message);
+    }
+    throw StateError('Respuesta inesperada del worker local de Kokoro.');
   }
+
+  /// Releases the warm ONNX model and shuts down the background isolate.
+  void dispose() {
+    _workerSendPort?.send(const _IsolateShutdownRequest());
+    _workerSendPort = null;
+    _startingFuture = null;
+    _workerIsolate?.kill(priority: Isolate.beforeNextEvent);
+    _workerIsolate = null;
+  }
+}
+
+class _IsolateShutdownRequest {
+  const _IsolateShutdownRequest();
+}
+
+class _IsolateErrorResponse {
+  const _IsolateErrorResponse(this.message);
+  final String message;
 }
 
 class _IsolateSynthesisRequest {
@@ -123,6 +191,7 @@ class _IsolateSynthesisRequest {
     required this.numThreads,
     required this.speed,
     required this.pauseMs,
+    required this.replyPort,
   });
 
   final String modelPath;
@@ -137,123 +206,160 @@ class _IsolateSynthesisRequest {
   final int numThreads;
   final double speed;
   final int pauseMs;
+  final SendPort replyPort;
 }
 
-LocalSynthesisResult _runBatchInIsolate(_IsolateSynthesisRequest req) {
+void _kokoroWorkerEntry(SendPort mainSendPort) {
   sherpa_onnx.initBindings();
+  final inbox = ReceivePort();
+  mainSendPort.send(inbox.sendPort);
 
-  final lexicons = <String>[
-    if (File(req.lexiconUsEnPath).existsSync()) req.lexiconUsEnPath,
-    if (File(req.lexiconGbEnPath).existsSync()) req.lexiconGbEnPath,
-  ].join(',');
+  sherpa_onnx.OfflineTts? cachedTts;
+  String? cachedConfigKey;
+  Set<int>? cachedTokenCodepoints;
+  String? cachedTokensPath;
 
-  final validCodepoints = req.isSpanish
-      ? _loadTokenCodepoints(req.tokensPath)
-      : null;
+  inbox.listen((message) {
+    if (message is _IsolateShutdownRequest) {
+      cachedTts?.free();
+      cachedTts = null;
+      inbox.close();
+      return;
+    }
+    if (message is! _IsolateSynthesisRequest) return;
 
-  final kokoroConfig = sherpa_onnx.OfflineTtsKokoroModelConfig(
-    model: req.modelPath,
-    voices: req.voicesPath,
-    tokens: req.tokensPath,
-    lexicon: lexicons,
-    lang: req.isSpanish ? 'es' : 'en',
-  );
+    try {
+      final configKey =
+          '${message.modelPath}|${message.isSpanish ? 'es' : 'en'}|${message.numThreads}';
+      if (cachedTts == null || cachedConfigKey != configKey) {
+        cachedTts?.free();
+        final lexicons = <String>[
+          if (File(message.lexiconUsEnPath).existsSync()) message.lexiconUsEnPath,
+          if (File(message.lexiconGbEnPath).existsSync()) message.lexiconGbEnPath,
+        ].join(',');
 
-  final ttsConfig = sherpa_onnx.OfflineTtsConfig(
-    model: sherpa_onnx.OfflineTtsModelConfig(
-      kokoro: kokoroConfig,
-      numThreads: req.numThreads,
-      debug: false,
-      provider: 'cpu',
-    ),
-    maxNumSentences: 1,
-  );
-
-  final tts = sherpa_onnx.OfflineTts(ttsConfig);
-  try {
-    final allSamples = <double>[];
-    final timings = <Map<String, dynamic>>[];
-    var sampleRate = 24000;
-    var cursorSec = 0.0;
-
-    for (var i = 0; i < req.chunkTexts.length; i++) {
-      final text = req.chunkTexts[i].trim();
-      if (text.isEmpty) continue;
-
-      final sherpa_onnx.GeneratedAudio audio;
-      if (req.isSpanish) {
-        final codepoints = SpanishPhonemizer.toCodepoints(
-          text,
-          validCodepoints: validCodepoints,
+        final kokoroConfig = sherpa_onnx.OfflineTtsKokoroModelConfig(
+          model: message.modelPath,
+          voices: message.voicesPath,
+          tokens: message.tokensPath,
+          lexicon: lexicons,
+          lang: message.isSpanish ? 'es' : 'en',
         );
-        if (codepoints.isEmpty) continue;
-        audio = tts.generateWithConfig(
-          text: '',
-          config: sherpa_onnx.OfflineTtsGenerationConfig(
-            sid: req.sid,
-            speed: req.speed,
-            phonemeCodepoints: codepoints,
+        final ttsConfig = sherpa_onnx.OfflineTtsConfig(
+          model: sherpa_onnx.OfflineTtsModelConfig(
+            kokoro: kokoroConfig,
+            numThreads: message.numThreads,
+            debug: false,
+            provider: 'cpu',
           ),
+          maxNumSentences: 1,
         );
-      } else {
-        audio = tts.generateWithConfig(
-          text: text,
-          config: sherpa_onnx.OfflineTtsGenerationConfig(
-            sid: req.sid,
-            speed: req.speed,
-          ),
-        );
+        cachedTts = sherpa_onnx.OfflineTts(ttsConfig);
+        cachedConfigKey = configKey;
       }
 
-      if (audio.sampleRate > 0) sampleRate = audio.sampleRate;
-      if (audio.samples.isNotEmpty) {
-        final chunkDur = audio.samples.length / sampleRate;
-        timings.add({
-          'start_sec': double.parse(cursorSec.toStringAsFixed(3)),
-          'end_sec': double.parse((cursorSec + chunkDur).toStringAsFixed(3)),
-          'text': text,
-        });
-        cursorSec += chunkDur;
-        for (var s = 0; s < audio.samples.length; s++) {
-          allSamples.add(audio.samples[s]);
+      if (message.isSpanish && cachedTokensPath != message.tokensPath) {
+        cachedTokenCodepoints = _loadTokenCodepoints(message.tokensPath);
+        cachedTokensPath = message.tokensPath;
+      }
+
+      final result = _synthesizeWithWarmTts(
+        tts: cachedTts!,
+        req: message,
+        validCodepoints: message.isSpanish ? cachedTokenCodepoints : null,
+      );
+      message.replyPort.send(result);
+    } catch (e) {
+      message.replyPort.send(_IsolateErrorResponse(e.toString()));
+    }
+  });
+}
+
+LocalSynthesisResult _synthesizeWithWarmTts({
+  required sherpa_onnx.OfflineTts tts,
+  required _IsolateSynthesisRequest req,
+  required Set<int>? validCodepoints,
+}) {
+  final allSamples = <double>[];
+  final timings = <Map<String, dynamic>>[];
+  var sampleRate = 24000;
+  var cursorSec = 0.0;
+
+  for (var i = 0; i < req.chunkTexts.length; i++) {
+    final text = req.chunkTexts[i].trim();
+    if (text.isEmpty) continue;
+
+    final sherpa_onnx.GeneratedAudio audio;
+    if (req.isSpanish) {
+      final codepoints = SpanishPhonemizer.toCodepoints(
+        text,
+        validCodepoints: validCodepoints,
+      );
+      if (codepoints.isEmpty) continue;
+      audio = tts.generateWithConfig(
+        text: '',
+        config: sherpa_onnx.OfflineTtsGenerationConfig(
+          sid: req.sid,
+          speed: req.speed,
+          phonemeCodepoints: codepoints,
+        ),
+      );
+    } else {
+      audio = tts.generateWithConfig(
+        text: text,
+        config: sherpa_onnx.OfflineTtsGenerationConfig(
+          sid: req.sid,
+          speed: req.speed,
+        ),
+      );
+    }
+
+    if (audio.sampleRate > 0) sampleRate = audio.sampleRate;
+    if (audio.samples.isNotEmpty) {
+      final chunkDur = audio.samples.length / sampleRate;
+      timings.add({
+        'start_sec': double.parse(cursorSec.toStringAsFixed(3)),
+        'end_sec': double.parse((cursorSec + chunkDur).toStringAsFixed(3)),
+        'text': text,
+      });
+      cursorSec += chunkDur;
+      for (var s = 0; s < audio.samples.length; s++) {
+        allSamples.add(audio.samples[s]);
+      }
+      if (i < req.chunkTexts.length - 1 && req.pauseMs > 0) {
+        final pauseLen = (sampleRate * req.pauseMs / 1000.0).round();
+        for (var p = 0; p < pauseLen; p++) {
+          allSamples.add(0.0);
         }
-        if (i < req.chunkTexts.length - 1 && req.pauseMs > 0) {
-          final pauseLen = (sampleRate * req.pauseMs / 1000.0).round();
-          for (var p = 0; p < pauseLen; p++) {
-            allSamples.add(0.0);
-          }
-          cursorSec += req.pauseMs / 1000.0;
-        }
+        cursorSec += req.pauseMs / 1000.0;
       }
     }
-
-    if (allSamples.isEmpty) {
-      throw StateError('Kokoro local no generó muestras de audio para este lote.');
-    }
-
-    final outFile = File(req.outputWavPath);
-    outFile.parent.createSync(recursive: true);
-    final tmpPath = '${req.outputWavPath}.part';
-
-    final ok = sherpa_onnx.writeWave(
-      filename: tmpPath,
-      samples: Float32List.fromList(allSamples),
-      sampleRate: sampleRate,
-    );
-    if (!ok) {
-      throw StateError('No se pudo escribir el archivo WAV en $tmpPath');
-    }
-    File(tmpPath).renameSync(req.outputWavPath);
-
-    return LocalSynthesisResult(
-      outputPath: req.outputWavPath,
-      durationSec: allSamples.length / sampleRate,
-      sampleRate: sampleRate,
-      chunkTimings: timings,
-    );
-  } finally {
-    tts.free();
   }
+
+  if (allSamples.isEmpty) {
+    throw StateError('Kokoro local no generó muestras de audio para este lote.');
+  }
+
+  final outFile = File(req.outputWavPath);
+  outFile.parent.createSync(recursive: true);
+  final tmpPath = '${req.outputWavPath}.part';
+
+  final ok = sherpa_onnx.writeWave(
+    filename: tmpPath,
+    samples: Float32List.fromList(allSamples),
+    sampleRate: sampleRate,
+  );
+  if (!ok) {
+    throw StateError('No se pudo escribir el archivo WAV en $tmpPath');
+  }
+  File(tmpPath).renameSync(req.outputWavPath);
+
+  return LocalSynthesisResult(
+    outputPath: req.outputWavPath,
+    durationSec: allSamples.length / sampleRate,
+    sampleRate: sampleRate,
+    chunkTimings: timings,
+  );
 }
 
 Set<int> _loadTokenCodepoints(String tokensPath) {

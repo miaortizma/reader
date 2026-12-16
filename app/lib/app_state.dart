@@ -231,6 +231,7 @@ class ReaderAppState extends ChangeNotifier {
       ensureBookOutline(BookRecord book) async {
     final latestBook = await db.getBook(book.id) ?? book;
     final existing = await db.listBatchesForBook(book.id);
+    final hasAnyAudio = existing.any((b) => b.isDone);
     if (existing.isNotEmpty && latestBook.tocEntries.isNotEmpty) {
       return (batches: existing, tocEntries: latestBook.tocEntries);
     }
@@ -241,7 +242,8 @@ class ReaderAppState extends ChangeNotifier {
     );
 
     List<AudioBatchRecord> finalBatches = existing;
-    if (existing.isEmpty) {
+    if (!hasAnyAudio) {
+      await db.deleteBatchesForBook(latestBook.id);
       finalBatches = manifest.batches
           .map(
             (b) => AudioBatchRecord(
