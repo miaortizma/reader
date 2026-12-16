@@ -280,6 +280,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
             waitingForAudio = true;
           }
         }
+        final tagged = player.sequenceState.currentSource?.tag;
+        if (current == null && tagged is AudioBatchRecord) {
+          current = tagged;
+        }
         current ??= (idx >= 0 && idx < playable.length) ? playable[idx] : null;
         if (current == null && _viewingBatchIndex != null) {
           current = _batchByIndex(_viewingBatchIndex!);

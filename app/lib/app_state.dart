@@ -296,6 +296,8 @@ class ReaderAppState extends ChangeNotifier {
     );
 
     if (resetAudio && changed) {
+      await playerService.clearIfBook(book.id);
+      LocalPdfProcessor.clearCacheForPath(book.pdfLocalPath);
       await db.deleteBatchesForBook(book.id);
       try {
         final audioDir = Directory(
@@ -320,6 +322,8 @@ class ReaderAppState extends ChangeNotifier {
   }
 
   Future<void> deleteBook(BookRecord book) async {
+    await playerService.clearIfBook(book.id);
+    LocalPdfProcessor.clearCacheForPath(book.pdfLocalPath);
     await db.deleteBook(book.id);
     try {
       final bookDir = File(book.pdfLocalPath).parent;

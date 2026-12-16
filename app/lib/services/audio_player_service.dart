@@ -16,14 +16,27 @@ class AudioPlayerService {
   final AudioPlayer _player;
 
   String? _currentBookId;
-  List<AudioBatchRecord> _loadedBatches = const [];
+  List<AudioBatchRecord> _loadedBatches = [];
   StreamSubscription<Duration>? _positionSub;
   DateTime _lastSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _sessionConfigured = false;
 
   AudioPlayer get player => _player;
   String? get currentBookId => _currentBookId;
-  List<AudioBatchRecord> get loadedBatches => _loadedBatches;
+  List<AudioBatchRecord> get loadedBatches => List.unmodifiable(_loadedBatches);
+
+  /// Clears player state when a book's audio is reset or deleted.
+  Future<void> clearIfBook(String bookId) async {
+    if (_currentBookId != bookId) return;
+    await _positionSub?.cancel();
+    _positionSub = null;
+    try {
+      await _player.stop();
+      await _player.clearAudioSources();
+    } catch (_) {}
+    _currentBookId = null;
+    _loadedBatches = [];
+  }
 
   Future<void> _configureAudioSession() async {
     if (_sessionConfigured) return;
@@ -49,13 +62,19 @@ class AudioPlayerService {
     }
 
     _currentBookId = book.id;
-    _loadedBatches = playable;
+    _loadedBatches = List<AudioBatchRecord>.of(playable)
+      ..sort((a, b) => a.batchIndex.compareTo(b.batchIndex));
 
-    final sources = playable
+    final sources = _loadedBatches
         .map((b) => AudioSource.file(b.localAudioPath!, tag: b))
         .toList();
 
-    final safeIndex = book.lastBatchIndex.clamp(0, playable.length - 1);
+    final savedIdx = _loadedBatches.indexWhere(
+      (b) => b.batchIndex == book.lastBatchIndex,
+    );
+    final safeIndex = savedIdx >= 0
+        ? savedIdx
+        : book.lastBatchIndex.clamp(0, _loadedBatches.length - 1);
     final initialPos = Duration(milliseconds: book.lastPositionMs);
 
     await _player.setAudioSources(
@@ -74,17 +93,63 @@ class AudioPlayerService {
     });
   }
 
-  /// Dynamically appends newly downloaded batches while the user is already listening.
-  Future<void> appendNewBatches(List<AudioBatchRecord> allBatches) async {
-    final playable = allBatches.where((b) => b.isDone).toList();
-    if (playable.length <= _loadedBatches.length) return;
-    final newOnes = playable.sublist(_loadedBatches.length);
-    for (final batch in newOnes) {
-      await _player.addAudioSource(
-        AudioSource.file(batch.localAudioPath!, tag: batch),
-      );
+  /// Computes the sorted insertion plan when newly completed batches arrive
+  /// out of order (e.g. jumping to section 50, then jumping back to section 10).
+  static List<(int insertAt, AudioBatchRecord batch)> computeInsertions(
+    List<AudioBatchRecord> currentLoaded,
+    List<AudioBatchRecord> incomingPlayable,
+  ) {
+    final working = List<AudioBatchRecord>.of(currentLoaded);
+    final loadedIds = working.map((b) => b.batchIndex).toSet();
+    final sortedIncoming = List<AudioBatchRecord>.of(incomingPlayable)
+      ..sort((a, b) => a.batchIndex.compareTo(b.batchIndex));
+
+    final plan = <(int, AudioBatchRecord)>[];
+    for (final batch in sortedIncoming) {
+      if (loadedIds.contains(batch.batchIndex)) continue;
+      var insertAt = working.indexWhere((b) => b.batchIndex > batch.batchIndex);
+      if (insertAt < 0) insertAt = working.length;
+      working.insert(insertAt, batch);
+      loadedIds.add(batch.batchIndex);
+      plan.add((insertAt, batch));
     }
-    _loadedBatches = playable;
+    return plan;
+  }
+
+  /// Dynamically inserts newly completed batches at their exact sorted position
+  /// in `just_audio` so audio files and `batchIndex` ALWAYS stay 1:1 aligned.
+  Future<void> appendNewBatches(List<AudioBatchRecord> allBatches) async {
+    final playable = allBatches.where((b) => b.isDone).toList()
+      ..sort((a, b) => a.batchIndex.compareTo(b.batchIndex));
+    if (playable.isEmpty) return;
+
+    // If previously loaded batches were removed or replaced (e.g. after reset),
+    // reload the playlist cleanly.
+    final incomingById = {for (final b in playable) b.batchIndex: b};
+    final invalidated = _loadedBatches.any(
+      (b) =>
+          !incomingById.containsKey(b.batchIndex) ||
+          incomingById[b.batchIndex]!.localAudioPath != b.localAudioPath,
+    );
+    if (invalidated) {
+      final sources = playable
+          .map((b) => AudioSource.file(b.localAudioPath!, tag: b))
+          .toList();
+      _loadedBatches = playable;
+      await _player.setAudioSources(sources, initialIndex: 0);
+      return;
+    }
+
+    final plan = computeInsertions(_loadedBatches, playable);
+    for (final (insertAt, batch) in plan) {
+      final source = AudioSource.file(batch.localAudioPath!, tag: batch);
+      if (insertAt >= _loadedBatches.length) {
+        await _player.addAudioSource(source);
+      } else {
+        await _player.insertAudioSource(insertAt, source);
+      }
+      _loadedBatches.insert(insertAt, batch);
+    }
   }
 
   Future<void> togglePlayPause() async {
@@ -119,10 +184,14 @@ class AudioPlayerService {
   Future<void> _persistCheckpoint(Duration pos, {int? forcedIndex}) async {
     final bookId = _currentBookId;
     if (bookId == null) return;
-    final idx = forcedIndex ?? _player.currentIndex ?? 0;
+    final playlistIdx = forcedIndex ?? _player.currentIndex ?? 0;
+    final actualBatchIndex =
+        (playlistIdx >= 0 && playlistIdx < _loadedBatches.length)
+            ? _loadedBatches[playlistIdx].batchIndex
+            : playlistIdx;
     await _db.updatePlaybackPosition(
       bookId,
-      batchIndex: idx,
+      batchIndex: actualBatchIndex,
       positionMs: pos.inMilliseconds,
     );
   }

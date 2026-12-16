@@ -5,6 +5,7 @@ import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
 import 'package:reader/core/system/device_resource_monitor.dart';
 import 'package:reader/data/models/book_models.dart';
+import 'package:reader/services/audio_player_service.dart';
 
 void main() {
   group('LocalPdfProcessor', () {
@@ -210,6 +211,31 @@ void main() {
           '12345 (miaortizma.read) R 1 12345 12345 0 -1 4194304 100 0 0 0 420 85 0 0 20 0 12 0';
       expect(DeviceResourceMonitor.parseProcSelfStatTicks(sample), 505);
       expect(DeviceResourceMonitor.parseProcSelfStatTicks('invalid'), isNull);
+    });
+  });
+
+  group('AudioPlayerService playlist sync', () {
+    AudioBatchRecord doneBatch(int idx) => AudioBatchRecord(
+      bookId: 'b1',
+      batchIndex: idx,
+      chapterIndex: 0,
+      chapterTitle: 'Cap $idx',
+      localAudioPath: '/tmp/batch_$idx.wav',
+      status: 'done',
+    );
+
+    test('inserts out-of-order batches at exact sorted playlist indices', () {
+      final loaded = [doneBatch(50)];
+      final incoming = [doneBatch(10), doneBatch(30), doneBatch(50), doneBatch(60)];
+
+      final plan = AudioPlayerService.computeInsertions(loaded, incoming);
+      expect(plan.length, 3);
+
+      final simulated = List<AudioBatchRecord>.of(loaded);
+      for (final (insertAt, batch) in plan) {
+        simulated.insert(insertAt, batch);
+      }
+      expect(simulated.map((b) => b.batchIndex).toList(), [10, 30, 50, 60]);
     });
   });
 }
