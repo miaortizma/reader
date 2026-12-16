@@ -194,7 +194,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 16),
+                    Text(
+                      'Analizando PDF y creando tabla de contenidos...',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            )
           : _error != null
           ? Center(
               child: Padding(
@@ -637,9 +652,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         ? Icons.graphic_eq
                         : (doneCount > 0 && doneCount == totalCount)
                         ? Icons.check_circle
-                        : (firstBatch?.isDone ?? false)
-                        ? Icons.play_circle_outline
-                        : Icons.bolt_outlined,
+                        : Icons.article_outlined,
                     color: isPlayingHere || doneCount > 0
                         ? colorScheme.primary
                         : colorScheme.onSurfaceVariant,
@@ -683,11 +696,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         IconButton(
                           tooltip: firstBatch.isDone
                               ? 'Escuchar sección'
-                              : 'Generar y escuchar desde aquí',
+                              : 'Abrir y escuchar desde aquí',
                           icon: Icon(
-                            firstBatch.isDone
-                                ? Icons.play_arrow_rounded
-                                : Icons.bolt_rounded,
+                            Icons.play_arrow_rounded,
                             color: colorScheme.primary,
                           ),
                           onPressed: () => _jumpOrGenerateBatch(firstBatch),

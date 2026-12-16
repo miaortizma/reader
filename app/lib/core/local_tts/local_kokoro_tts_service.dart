@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
+import 'english_phonemizer.dart';
 import 'kokoro_model_manager.dart';
 import 'spanish_phonemizer.dart';
 
@@ -218,6 +219,8 @@ void _kokoroWorkerEntry(SendPort mainSendPort) {
   String? cachedConfigKey;
   Set<int>? cachedTokenCodepoints;
   String? cachedTokensPath;
+  Map<String, String>? cachedEnglishLexicon;
+  String? cachedLexiconKey;
 
   inbox.listen((message) {
     if (message is _IsolateShutdownRequest) {
@@ -258,15 +261,27 @@ void _kokoroWorkerEntry(SendPort mainSendPort) {
         cachedConfigKey = configKey;
       }
 
-      if (message.isSpanish && cachedTokensPath != message.tokensPath) {
+      if (cachedTokensPath != message.tokensPath) {
         cachedTokenCodepoints = _loadTokenCodepoints(message.tokensPath);
         cachedTokensPath = message.tokensPath;
+      }
+
+      if (!message.isSpanish) {
+        final lexKey = '${message.lexiconUsEnPath}|${message.lexiconGbEnPath}';
+        if (cachedLexiconKey != lexKey || cachedEnglishLexicon == null) {
+          cachedEnglishLexicon = EnglishPhonemizer.loadLexiconFiles([
+            message.lexiconUsEnPath,
+            message.lexiconGbEnPath,
+          ]);
+          cachedLexiconKey = lexKey;
+        }
       }
 
       final result = _synthesizeWithWarmTts(
         tts: cachedTts!,
         req: message,
-        validCodepoints: message.isSpanish ? cachedTokenCodepoints : null,
+        validCodepoints: cachedTokenCodepoints,
+        englishLexicon: cachedEnglishLexicon ?? const {},
       );
       message.replyPort.send(result);
     } catch (e) {
@@ -279,6 +294,7 @@ LocalSynthesisResult _synthesizeWithWarmTts({
   required sherpa_onnx.OfflineTts tts,
   required _IsolateSynthesisRequest req,
   required Set<int>? validCodepoints,
+  required Map<String, String> englishLexicon,
 }) {
   final allSamples = <double>[];
   final timings = <Map<String, dynamic>>[];
@@ -289,30 +305,29 @@ LocalSynthesisResult _synthesizeWithWarmTts({
     final text = req.chunkTexts[i].trim();
     if (text.isEmpty) continue;
 
-    final sherpa_onnx.GeneratedAudio audio;
+    final List<List<int>> codepoints;
     if (req.isSpanish) {
-      final codepoints = SpanishPhonemizer.toCodepoints(
+      codepoints = SpanishPhonemizer.toCodepoints(
         text,
         validCodepoints: validCodepoints,
       );
-      if (codepoints.isEmpty) continue;
-      audio = tts.generateWithConfig(
-        text: '',
-        config: sherpa_onnx.OfflineTtsGenerationConfig(
-          sid: req.sid,
-          speed: req.speed,
-          phonemeCodepoints: codepoints,
-        ),
-      );
     } else {
-      audio = tts.generateWithConfig(
-        text: text,
-        config: sherpa_onnx.OfflineTtsGenerationConfig(
-          sid: req.sid,
-          speed: req.speed,
-        ),
+      codepoints = EnglishPhonemizer.toCodepoints(
+        text,
+        lexicon: englishLexicon,
+        validCodepoints: validCodepoints,
       );
     }
+    if (codepoints.isEmpty) continue;
+
+    final audio = tts.generateWithConfig(
+      text: '',
+      config: sherpa_onnx.OfflineTtsGenerationConfig(
+        sid: req.sid,
+        speed: req.speed,
+        phonemeCodepoints: codepoints,
+      ),
+    );
 
     if (audio.sampleRate > 0) sampleRate = audio.sampleRate;
     if (audio.samples.isNotEmpty) {

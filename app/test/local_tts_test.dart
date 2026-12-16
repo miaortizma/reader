@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reader/core/local_tts/english_phonemizer.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
@@ -161,6 +162,45 @@ void main() {
         LocalKokoroTtsService.resolveSpeakerId(voice: '16', language: 'en'),
         16,
       );
+    });
+  });
+
+  group('EnglishPhonemizer', () {
+    test('never skips possessives, plurals, acronyms, abbreviations, or numbers', () {
+      const miniLexicon = {
+        'humanity': 'hjumˈænɪti',
+        'tendency': 'tˈɛndənsi',
+        'to': 'tu',
+        'focus': 'fˈOkəs',
+        'on': 'ɑn',
+        'and': 'ænd',
+        'for': 'fɔɹ',
+        'example': 'ɪɡzˈæmpəl',
+        'doctor': 'dˈɑktəɹ',
+        'in': 'ɪn',
+        'twenty': 'twˈɛnti',
+        'five': 'fˈIv',
+      };
+
+      final ipa = EnglishPhonemizer.phonemize(
+        'Dr. Smith studied humanity’s tendency to focus on AI, PDFs, e.g. humanities in 2025.',
+        lexicon: miniLexicon,
+      );
+
+      // humanity's -> humanity + z
+      expect(ipa, contains('hjumˈænɪtiz'));
+      // AI -> spelled out
+      expect(ipa, contains('ˈA ˈI'));
+      // PDFs -> spelled out + z
+      expect(ipa, contains('pˈi dˈi ˈɛfz'));
+      // e.g. -> for example
+      expect(ipa, contains('fɔɹ ɪɡzˈæmpəl'));
+      // Dr. -> doctor
+      expect(ipa, contains('dˈɑktəɹ'));
+      // 2025 -> twenty twenty five
+      expect(ipa, contains('twˈɛnti twˈɛnti fˈIv'));
+      // OOV proper noun "Smith" -> G2P fallback (never skipped)
+      expect(ipa, contains('smɪθ'));
     });
   });
 
