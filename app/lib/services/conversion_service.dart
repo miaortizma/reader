@@ -431,6 +431,7 @@ tts_runner.synthesize_batch(
         status: BookStatus.converting,
         totalBatches: mergedBatches.length,
         completedBatches: completedCount,
+        tocEntries: manifest.tocEntries,
       );
       await _db.upsertBook(currentBook);
 

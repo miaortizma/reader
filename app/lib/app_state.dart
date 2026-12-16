@@ -225,37 +225,47 @@ class ReaderAppState extends ChangeNotifier {
     }
   }
 
-  /// Pre-extracts the PDF sections/batches locally so the user can browse
-  /// sections and double-tap any section to start generating from there.
-  Future<List<AudioBatchRecord>> ensureBookOutline(BookRecord book) async {
+  /// Pre-extracts the PDF interactive Table of Contents and batches locally
+  /// so the user can browse chapters and jump/generate any section immediately.
+  Future<({List<AudioBatchRecord> batches, List<TocEntry> tocEntries})>
+      ensureBookOutline(BookRecord book) async {
+    final latestBook = await db.getBook(book.id) ?? book;
     final existing = await db.listBatchesForBook(book.id);
-    if (existing.isNotEmpty) return existing;
+    if (existing.isNotEmpty && latestBook.tocEntries.isNotEmpty) {
+      return (batches: existing, tocEntries: latestBook.tocEntries);
+    }
 
     final manifest = await LocalPdfProcessor.preparePdfFile(
-      File(book.pdfLocalPath),
-      languageOverride: book.language,
+      File(latestBook.pdfLocalPath),
+      languageOverride: latestBook.language,
     );
-    final records = manifest.batches
-        .map(
-          (b) => AudioBatchRecord(
-            bookId: book.id,
-            batchIndex: b.batchIndex,
-            chapterIndex: b.chapterIndex,
-            chapterTitle: b.chapterTitle,
-            previewText: b.chunks.map((c) => c.text).join(' '),
-            status: 'pending',
-          ),
-        )
-        .toList();
-    await db.upsertBatches(records);
+
+    List<AudioBatchRecord> finalBatches = existing;
+    if (existing.isEmpty) {
+      finalBatches = manifest.batches
+          .map(
+            (b) => AudioBatchRecord(
+              bookId: latestBook.id,
+              batchIndex: b.batchIndex,
+              chapterIndex: b.chapterIndex,
+              chapterTitle: b.chapterTitle,
+              previewText: b.chunks.map((c) => c.text).join(' '),
+              status: 'pending',
+            ),
+          )
+          .toList();
+      await db.upsertBatches(finalBatches);
+    }
+
     await db.upsertBook(
-      book.copyWith(
+      latestBook.copyWith(
         language: manifest.language,
-        totalBatches: records.length,
+        totalBatches: finalBatches.length,
+        tocEntries: manifest.tocEntries,
       ),
     );
     await refreshBooks();
-    return records;
+    return (batches: finalBatches, tocEntries: manifest.tocEntries);
   }
 
   void cancelActiveConversion() {

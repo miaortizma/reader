@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 2;
+  static const _dbVersion = 3;
 
   Database? _db;
 
@@ -32,6 +32,11 @@ class ReaderDatabase implements OwnedRuntimeStore {
             "ALTER TABLE audio_batches ADD COLUMN chunk_timings_json TEXT NOT NULL DEFAULT ''",
           );
         }
+        if (oldVersion < 3) {
+          await db.execute(
+            "ALTER TABLE books ADD COLUMN toc_json TEXT NOT NULL DEFAULT ''",
+          );
+        }
       },
     );
     return _db!;
@@ -44,7 +49,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
         title TEXT NOT NULL,
         pdf_local_path TEXT NOT NULL,
         language TEXT NOT NULL DEFAULT 'auto',
-        tts_engine TEXT NOT NULL DEFAULT 'qwen3',
+        tts_engine TEXT NOT NULL DEFAULT 'kokoro_local',
         voice TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'queued',
         total_batches INTEGER NOT NULL DEFAULT 0,
@@ -52,6 +57,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
         last_batch_index INTEGER NOT NULL DEFAULT 0,
         last_position_ms INTEGER NOT NULL DEFAULT 0,
         error_message TEXT,
+        toc_json TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )

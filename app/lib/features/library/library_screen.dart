@@ -270,7 +270,7 @@ class _BookCard extends StatelessWidget {
                         : Icons.menu_book_outlined,
                   ),
                   label: Text(
-                    book.hasPlayableAudio ? 'Escuchar' : 'Secciones',
+                    book.hasPlayableAudio ? 'Escuchar' : 'Contenido',
                   ),
                 ),
                 if (canConvert) const SizedBox(width: 8),

@@ -20,10 +20,14 @@ class PlayerScreen extends StatefulWidget {
 
 class _PlayerScreenState extends State<PlayerScreen> {
   List<AudioBatchRecord> _batches = const [];
+  List<TocEntry> _tocEntries = const [];
   bool _loading = true;
   String? _error;
   double _speed = 1.0;
   bool _showSectionsView = false;
+  bool _showAllBatches = false;
+  String _searchQuery = '';
+  final Set<int> _expandedTocIndices = {};
   int? _pendingAutoPlayBatchIndex;
 
   static const _speeds = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -44,6 +48,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _onAppStateUpdate() async {
     if (!mounted) return;
     final batches = await widget.appState.db.listBatchesForBook(widget.book.id);
+    final latestBook = await widget.appState.db.getBook(widget.book.id);
     if (!mounted) return;
 
     final hasPlayable = batches.any((b) => b.isDone);
@@ -74,23 +79,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
 
     if (mounted) {
-      setState(() => _batches = batches);
+      setState(() {
+        _batches = batches;
+        if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
+          _tocEntries = latestBook.tocEntries;
+        }
+      });
     }
   }
 
   Future<void> _initPlayer() async {
     try {
-      var batches = await widget.appState.db.listBatchesForBook(widget.book.id);
-      if (batches.isEmpty) {
-        batches = await widget.appState.ensureBookOutline(widget.book);
-      }
-      _batches = batches;
-      final hasPlayable = batches.any((b) => b.isDone);
+      final outline = await widget.appState.ensureBookOutline(widget.book);
+      _batches = outline.batches;
+      _tocEntries = outline.tocEntries;
+      final hasPlayable = _batches.any((b) => b.isDone);
       if (hasPlayable) {
         if (widget.appState.playerService.currentBookId != widget.book.id) {
-          await widget.appState.playerService.loadBook(widget.book, batches);
+          await widget.appState.playerService.loadBook(widget.book, _batches);
         } else {
-          await widget.appState.playerService.appendNewBatches(batches);
+          await widget.appState.playerService.appendNewBatches(_batches);
         }
       } else {
         _showSectionsView = true;
@@ -368,18 +376,103 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  String _tocSourceLabel(List<TocEntry> entries) {
+    if (entries.isEmpty) return 'Secciones';
+    switch (entries.first.source) {
+      case 'bookmarks':
+        return 'Índice original del PDF';
+      case 'headings':
+        return 'Títulos detectados del PDF';
+      default:
+        return 'Secciones por páginas';
+    }
+  }
+
+  AudioBatchRecord? _batchByIndex(int batchIndex) {
+    for (final b in _batches) {
+      if (b.batchIndex == batchIndex) return b;
+    }
+    return null;
+  }
+
   Widget _buildSectionsList(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final hasToc = _tocEntries.isNotEmpty;
+    final useToc = hasToc && !_showAllBatches;
+    final query = _searchQuery.trim().toLowerCase();
+
+    final player = widget.appState.playerService.player;
+    final playable = widget.appState.playerService.loadedBatches;
+    final currentLoadedIdx = player.currentIndex ?? -1;
+    final activeBatchIndex =
+        (currentLoadedIdx >= 0 && currentLoadedIdx < playable.length)
+            ? playable[currentLoadedIdx].batchIndex
+            : -1;
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: TextField(
+            decoration: InputDecoration(
+              hintText: 'Buscar capítulo o sección...',
+              prefixIcon: const Icon(Icons.search, size: 20),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => setState(() => _searchQuery = ''),
+                    )
+                  : null,
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+            ),
+            onChanged: (v) => setState(() => _searchQuery = v),
+          ),
+        ),
+        if (hasToc)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SegmentedButton<bool>(
+                    segments: [
+                      ButtonSegment<bool>(
+                        value: false,
+                        icon: const Icon(Icons.menu_book_outlined, size: 16),
+                        label: Text('Contenido (${_tocEntries.length})'),
+                      ),
+                      ButtonSegment<bool>(
+                        value: true,
+                        icon: const Icon(Icons.view_list_outlined, size: 16),
+                        label: Text('Lotes (${_batches.length})'),
+                      ),
+                    ],
+                    selected: {_showAllBatches},
+                    onSelectionChanged: (sel) =>
+                        setState(() => _showAllBatches = sel.first),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
           child: Row(
             children: [
-              const Icon(Icons.touch_app_outlined, size: 18),
-              const SizedBox(width: 8),
+              Icon(Icons.auto_awesome_outlined, size: 15, color: colorScheme.primary),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Haz doble toque en cualquier sección para generarla y escucharla al instante.',
+                  useToc
+                      ? '${_tocSourceLabel(_tocEntries)} • Toca o haz doble toque para saltar y generar.'
+                      : 'Haz doble toque en cualquier lote para generarlo y escucharlo al instante.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
@@ -388,45 +481,269 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ),
         const Divider(height: 1),
         Expanded(
-          child: ListView.builder(
-            itemCount: _batches.length,
-            itemBuilder: (context, idx) {
-              final batch = _batches[idx];
-              return GestureDetector(
-                onDoubleTap: () => _jumpOrGenerateBatch(batch),
-                child: ListTile(
-                  leading: Icon(
-                    batch.isDone
-                        ? Icons.audiotrack
-                        : Icons.bolt_outlined,
-                    color: batch.isDone
-                        ? Theme.of(context).colorScheme.primary
-                        : null,
-                  ),
-                  title: Text(
-                    '${batch.batchIndex + 1}. ${batch.chapterTitle}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    batch.fullText.isNotEmpty
-                        ? batch.fullText
-                        : 'Lote ${batch.batchIndex + 1}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: batch.isDone
-                      ? Text('${batch.durationSec.round()}s')
-                      : const Text('Doble toque'),
-                  onTap: batch.isDone
-                      ? () => _jumpOrGenerateBatch(batch)
-                      : null,
-                ),
-              );
-            },
-          ),
+          child: useToc
+              ? _buildHierarchicalTocList(context, query, activeBatchIndex)
+              : _buildFlatBatchesList(context, query, activeBatchIndex),
         ),
       ],
+    );
+  }
+
+  Widget _buildHierarchicalTocList(
+    BuildContext context,
+    String query,
+    int activeBatchIndex,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final indexedEntries = <(int, TocEntry)>[
+      for (var i = 0; i < _tocEntries.length; i++)
+        if (query.isEmpty ||
+            _tocEntries[i].title.toLowerCase().contains(query))
+          (i, _tocEntries[i]),
+    ];
+
+    if (indexedEntries.isEmpty) {
+      return const Center(
+        child: Text('No se encontraron secciones con esa búsqueda.'),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      itemCount: indexedEntries.length,
+      itemBuilder: (context, idx) {
+        final (tocIdx, entry) = indexedEntries[idx];
+        final chapterBatches = _batches
+            .where(
+              (b) =>
+                  b.batchIndex >= entry.startBatchIndex &&
+                  b.batchIndex <= entry.endBatchIndex,
+            )
+            .toList();
+        final doneCount = chapterBatches.where((b) => b.isDone).length;
+        final totalCount = chapterBatches.length;
+        final firstBatch =
+            _batchByIndex(entry.startBatchIndex) ??
+            (chapterBatches.isNotEmpty ? chapterBatches.first : null);
+        final isPlayingHere = activeBatchIndex >= entry.startBatchIndex &&
+            activeBatchIndex <= entry.endBatchIndex;
+        final isExpanded = _expandedTocIndices.contains(tocIdx);
+        final indent = (entry.level.clamp(0, 2)) * 16.0;
+
+        return Column(
+          children: [
+            GestureDetector(
+              onDoubleTap: firstBatch == null
+                  ? null
+                  : () => _jumpOrGenerateBatch(firstBatch),
+              child: Container(
+                margin: EdgeInsets.fromLTRB(12 + indent, 3, 12, 3),
+                decoration: BoxDecoration(
+                  color: isPlayingHere
+                      ? colorScheme.primaryContainer.withAlpha(110)
+                      : colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: isPlayingHere
+                      ? Border.all(color: colorScheme.primary, width: 1.2)
+                      : null,
+                ),
+                child: ListTile(
+                  contentPadding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+                  leading: Icon(
+                    isPlayingHere
+                        ? Icons.graphic_eq
+                        : (doneCount > 0 && doneCount == totalCount)
+                        ? Icons.check_circle
+                        : (firstBatch?.isDone ?? false)
+                        ? Icons.play_circle_outline
+                        : Icons.bolt_outlined,
+                    color: isPlayingHere || doneCount > 0
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                  title: Text(
+                    entry.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: entry.level == 0
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      fontSize: entry.level == 0 ? 15 : 14,
+                    ),
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Pág. ${entry.pageNumber} • '
+                          '${doneCount > 0 ? '$doneCount/$totalCount lotes listos' : '$totalCount ${totalCount == 1 ? 'lote' : 'lotes'}'}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        if (doneCount > 0 && doneCount < totalCount) ...[
+                          const SizedBox(height: 4),
+                          LinearProgressIndicator(
+                            value: doneCount / totalCount,
+                            minHeight: 3,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (firstBatch != null)
+                        IconButton(
+                          tooltip: firstBatch.isDone
+                              ? 'Escuchar sección'
+                              : 'Generar y escuchar desde aquí',
+                          icon: Icon(
+                            firstBatch.isDone
+                                ? Icons.play_arrow_rounded
+                                : Icons.bolt_rounded,
+                            color: colorScheme.primary,
+                          ),
+                          onPressed: () => _jumpOrGenerateBatch(firstBatch),
+                        ),
+                      if (chapterBatches.length > 1)
+                        IconButton(
+                          tooltip: isExpanded ? 'Ocultar lotes' : 'Ver lotes',
+                          icon: Icon(
+                            isExpanded
+                                ? Icons.expand_less
+                                : Icons.expand_more,
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              if (isExpanded) {
+                                _expandedTocIndices.remove(tocIdx);
+                              } else {
+                                _expandedTocIndices.add(tocIdx);
+                              }
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                  onTap: () {
+                    if (firstBatch != null && firstBatch.isDone) {
+                      _jumpOrGenerateBatch(firstBatch);
+                    } else if (chapterBatches.length > 1) {
+                      setState(() {
+                        if (isExpanded) {
+                          _expandedTocIndices.remove(tocIdx);
+                        } else {
+                          _expandedTocIndices.add(tocIdx);
+                        }
+                      });
+                    } else if (firstBatch != null) {
+                      _jumpOrGenerateBatch(firstBatch);
+                    }
+                  },
+                ),
+              ),
+            ),
+            if (isExpanded)
+              ...chapterBatches.map(
+                (batch) => Padding(
+                  padding: EdgeInsets.fromLTRB(28 + indent, 0, 12, 2),
+                  child: GestureDetector(
+                    onDoubleTap: () => _jumpOrGenerateBatch(batch),
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(
+                        batch.batchIndex == activeBatchIndex
+                            ? Icons.graphic_eq
+                            : batch.isDone
+                            ? Icons.audiotrack
+                            : Icons.bolt_outlined,
+                        size: 18,
+                        color: batch.isDone || batch.batchIndex == activeBatchIndex
+                            ? colorScheme.primary
+                            : null,
+                      ),
+                      title: Text(
+                        'Lote ${batch.batchIndex + 1}',
+                        style: const TextStyle(fontWeight: FontWeight.w500),
+                      ),
+                      subtitle: Text(
+                        batch.fullText.isNotEmpty
+                            ? batch.fullText
+                            : 'Fragmento ${batch.batchIndex + 1}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: batch.isDone
+                          ? Text('${batch.durationSec.round()}s')
+                          : const Text('Doble toque'),
+                      onTap: () => _jumpOrGenerateBatch(batch),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildFlatBatchesList(
+    BuildContext context,
+    String query,
+    int activeBatchIndex,
+  ) {
+    final filtered = _batches.where((b) {
+      if (query.isEmpty) return true;
+      return b.chapterTitle.toLowerCase().contains(query) ||
+          b.fullText.toLowerCase().contains(query);
+    }).toList();
+
+    if (filtered.isEmpty) {
+      return const Center(child: Text('No se encontraron lotes.'));
+    }
+
+    return ListView.builder(
+      itemCount: filtered.length,
+      itemBuilder: (context, idx) {
+        final batch = filtered[idx];
+        final isActive = batch.batchIndex == activeBatchIndex;
+        return GestureDetector(
+          onDoubleTap: () => _jumpOrGenerateBatch(batch),
+          child: ListTile(
+            selected: isActive,
+            leading: Icon(
+              isActive
+                  ? Icons.graphic_eq
+                  : batch.isDone
+                  ? Icons.audiotrack
+                  : Icons.bolt_outlined,
+              color: batch.isDone || isActive
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+            ),
+            title: Text(
+              '${batch.batchIndex + 1}. ${batch.chapterTitle}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              batch.fullText.isNotEmpty
+                  ? batch.fullText
+                  : 'Lote ${batch.batchIndex + 1}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: batch.isDone
+                ? Text('${batch.durationSec.round()}s')
+                : const Text('Doble toque'),
+            onTap: batch.isDone ? () => _jumpOrGenerateBatch(batch) : null,
+          ),
+        );
+      },
     );
   }
 

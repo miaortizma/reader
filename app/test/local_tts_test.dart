@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
+import 'package:reader/data/models/book_models.dart';
 
 void main() {
   group('LocalPdfProcessor', () {
@@ -45,6 +46,81 @@ void main() {
       for (final b in manifest.batches) {
         expect(b.chunks.length, lessThanOrEqualTo(4));
       }
+    });
+
+    test('detects hierarchical headings from styled PDF lines (font size + patterns)', () {
+      final styledPages = <List<PdfStyledLine>>[
+        const [
+          PdfStyledLine(text: 'Libro de Prueba', fontSize: 9, pageIndex: 0),
+          PdfStyledLine(text: 'CAPÍTULO 1', fontSize: 20, pageIndex: 0),
+          PdfStyledLine(text: 'Los fundamentos del audio', fontSize: 20, pageIndex: 0),
+          PdfStyledLine(
+            text: 'Este es un párrafo normal con suficiente texto para definir el tamaño base del cuerpo.',
+            fontSize: 11,
+            pageIndex: 0,
+          ),
+        ],
+        const [
+          PdfStyledLine(text: 'Libro de Prueba', fontSize: 9, pageIndex: 1),
+          PdfStyledLine(text: '1.1 Procesamiento de señal', fontSize: 14, pageIndex: 1),
+          PdfStyledLine(
+            text: 'Aquí explicamos con detalle cómo se procesa la señal digital en tiempo real.',
+            fontSize: 11,
+            pageIndex: 1,
+          ),
+        ],
+        const [
+          PdfStyledLine(text: 'Libro de Prueba', fontSize: 9, pageIndex: 2),
+          PdfStyledLine(text: 'CAPÍTULO 2: Modelos neuronales', fontSize: 20, pageIndex: 2),
+          PdfStyledLine(
+            text: 'Los modelos cuantizados permiten ejecutar síntesis de voz directamente en el teléfono.',
+            fontSize: 11,
+            pageIndex: 2,
+          ),
+        ],
+      ];
+
+      final detected = LocalPdfProcessor.detectHeadingsFromStyledLines(styledPages);
+      expect(detected.length, 3);
+      expect(detected[0].title, 'CAPÍTULO 1: Los fundamentos del audio');
+      expect(detected[0].level, 0);
+      expect(detected[0].pageIndex, 0);
+      expect(detected[1].title, '1.1 Procesamiento de señal');
+      expect(detected[1].level, 1);
+      expect(detected[1].pageIndex, 1);
+      expect(detected[2].title, 'CAPÍTULO 2: Modelos neuronales');
+      expect(detected[2].level, 0);
+      expect(detected[2].pageIndex, 2);
+    });
+
+    test('builds interactive TocEntry list mapped to batch ranges automatically', () {
+      final manifest = LocalPdfProcessor.preparePagesToManifest(
+        rawPages: const [
+          'INTRODUCCIÓN\nEste documento presenta una guía práctica sobre lectura asistida por voz en dispositivos móviles modernos.',
+          'Capítulo 1: Arquitectura\nLa arquitectura local procesa el documento completo sin depender de servidores externos ni conexión.',
+          '1.1 Motor de voz\nEl motor sintetiza el texto oración por oración con baja latencia y alta calidad sonora.',
+        ],
+      );
+
+      expect(manifest.tocEntries.length, 3);
+      expect(manifest.tocEntries[0].title, 'INTRODUCCIÓN');
+      expect(manifest.tocEntries[0].pageNumber, 1);
+      expect(manifest.tocEntries[0].source, 'headings');
+      expect(manifest.tocEntries[1].title, 'Capítulo 1: Arquitectura');
+      expect(manifest.tocEntries[1].pageNumber, 2);
+      expect(manifest.tocEntries[2].title, '1.1 Motor de voz');
+      expect(manifest.tocEntries[2].level, 1);
+      expect(manifest.tocEntries[2].pageNumber, 3);
+      expect(
+        manifest.tocEntries.last.endBatchIndex,
+        manifest.batches.length - 1,
+      );
+
+      final encoded = TocEntry.encodeList(manifest.tocEntries);
+      final decoded = TocEntry.decodeList(encoded);
+      expect(decoded.length, manifest.tocEntries.length);
+      expect(decoded[1].title, 'Capítulo 1: Arquitectura');
+      expect(decoded[2].startBatchIndex, manifest.tocEntries[2].startBatchIndex);
     });
   });
 

@@ -127,6 +127,67 @@ enum BookStatus {
   }
 }
 
+class TocEntry {
+  const TocEntry({
+    required this.title,
+    required this.level,
+    required this.pageNumber,
+    required this.startBatchIndex,
+    required this.endBatchIndex,
+    this.source = 'detected',
+  });
+
+  final String title;
+  final int level;
+  final int pageNumber;
+  final int startBatchIndex;
+  final int endBatchIndex;
+  final String source;
+
+  int get batchCount => endBatchIndex >= startBatchIndex
+      ? (endBatchIndex - startBatchIndex + 1)
+      : 0;
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'level': level,
+    'page_number': pageNumber,
+    'start_batch_index': startBatchIndex,
+    'end_batch_index': endBatchIndex,
+    'source': source,
+  };
+
+  factory TocEntry.fromJson(Map<String, dynamic> json) {
+    return TocEntry(
+      title: json['title'] as String? ?? 'Sección',
+      level: (json['level'] as int?) ?? 0,
+      pageNumber: (json['page_number'] as int?) ?? 1,
+      startBatchIndex: (json['start_batch_index'] as int?) ?? 0,
+      endBatchIndex: (json['end_batch_index'] as int?) ?? 0,
+      source: json['source'] as String? ?? 'detected',
+    );
+  }
+
+  static List<TocEntry> decodeList(String rawJson) {
+    if (rawJson.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(TocEntry.fromJson)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static String encodeList(List<TocEntry> entries) {
+    if (entries.isEmpty) return '';
+    return jsonEncode(entries.map((e) => e.toJson()).toList());
+  }
+}
+
 class BookRecord {
   const BookRecord({
     required this.id,
@@ -141,6 +202,7 @@ class BookRecord {
     this.lastBatchIndex = 0,
     this.lastPositionMs = 0,
     this.errorMessage,
+    this.tocEntries = const [],
     required this.createdAt,
     required this.updatedAt,
   });
@@ -157,6 +219,7 @@ class BookRecord {
   final int lastBatchIndex;
   final int lastPositionMs;
   final String? errorMessage;
+  final List<TocEntry> tocEntries;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -177,6 +240,7 @@ class BookRecord {
     int? lastPositionMs,
     String? errorMessage,
     bool clearError = false,
+    List<TocEntry>? tocEntries,
     DateTime? updatedAt,
   }) {
     return BookRecord(
@@ -192,6 +256,7 @@ class BookRecord {
       lastBatchIndex: lastBatchIndex ?? this.lastBatchIndex,
       lastPositionMs: lastPositionMs ?? this.lastPositionMs,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      tocEntries: tocEntries ?? this.tocEntries,
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now().toUtc(),
     );
@@ -210,6 +275,7 @@ class BookRecord {
     'last_batch_index': lastBatchIndex,
     'last_position_ms': lastPositionMs,
     'error_message': errorMessage,
+    'toc_json': TocEntry.encodeList(tocEntries),
     'created_at': createdAt.toUtc().toIso8601String(),
     'updated_at': updatedAt.toUtc().toIso8601String(),
   };
@@ -228,6 +294,7 @@ class BookRecord {
       lastBatchIndex: (map['last_batch_index'] as int?) ?? 0,
       lastPositionMs: (map['last_position_ms'] as int?) ?? 0,
       errorMessage: map['error_message'] as String?,
+      tocEntries: TocEntry.decodeList(map['toc_json'] as String? ?? ''),
       createdAt:
           DateTime.tryParse(map['created_at'] as String? ?? '') ??
           DateTime.now().toUtc(),

@@ -2,6 +2,34 @@ import 'dart:io';
 
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
+import '../../data/models/book_models.dart';
+
+class PdfStyledLine {
+  const PdfStyledLine({
+    required this.text,
+    required this.fontSize,
+    required this.pageIndex,
+  });
+
+  final String text;
+  final double fontSize;
+  final int pageIndex;
+}
+
+class PdfTocItem {
+  const PdfTocItem({
+    required this.title,
+    required this.pageIndex,
+    this.level = 0,
+    this.source = 'detected',
+  });
+
+  final String title;
+  final int pageIndex; // 0-based
+  final int level; // 0 = chapter/part, 1 = section, 2 = subsection
+  final String source; // 'bookmarks', 'headings', 'pages'
+}
+
 class LocalTextChunk {
   const LocalTextChunk({
     required this.chunkIndex,
@@ -27,8 +55,9 @@ class LocalBatch {
   final String chapterTitle;
   final List<LocalTextChunk> chunks;
 
-  String get previewText =>
-      chunks.isEmpty ? '' : chunks.first.text.substring(0, chunks.first.text.length.clamp(0, 140));
+  String get previewText => chunks.isEmpty
+      ? ''
+      : chunks.first.text.substring(0, chunks.first.text.length.clamp(0, 140));
 }
 
 class LocalPdfManifest {
@@ -37,12 +66,14 @@ class LocalPdfManifest {
     required this.pageCount,
     required this.totalChars,
     required this.batches,
+    this.tocEntries = const [],
   });
 
   final String language;
   final int pageCount;
   final int totalChars;
   final List<LocalBatch> batches;
+  final List<TocEntry> tocEntries;
 }
 
 class ScannedPdfException implements Exception {
@@ -53,8 +84,8 @@ class ScannedPdfException implements Exception {
   String toString() => message;
 }
 
-/// Pure-Dart on-device PDF text extraction, cleaning, language detection,
-/// and sentence-aligned batch chunking for offline TTS synthesis.
+/// Pure-Dart on-device PDF text extraction, structure/TOC parsing, cleaning,
+/// language detection, and sentence-aligned batch chunking for offline TTS.
 class LocalPdfProcessor {
   static final _sentenceSplitRe = RegExp(
     r'(?<=[.!?…])\s+(?=[A-ZÁÉÍÓÚÜÑ0-9"«¿¡(])',
@@ -69,7 +100,28 @@ class LocalPdfProcessor {
     caseSensitive: false,
   );
 
-  /// Extracts text from [pdfFile] locally using Syncfusion PDF and builds batches.
+  // Structural heading patterns for PDFs without embedded bookmarks.
+  static final _majorHeadingRe = RegExp(
+    r'^(?:CAP[IÍ]TULO|CHAPTER|PARTE|PART|LIBRO|BOOK|UNIDAD|UNIT|TEMA|M[ÓO]DULO|MODULE|LECCI[ÓO]N|LESSON)\s+(?:[IVXLCDM]+|\d+)(?:[\s:.\-–—]+.+)?$',
+    caseSensitive: false,
+  );
+  static final _subHeadingRe = RegExp(
+    r'^(?:SECCI[ÓO]N|SECTION|APARTADO|SUBCAP[IÍ]TULO)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+)(?:[\s:.\-–—]+.+)?$',
+    caseSensitive: false,
+  );
+  static final _frontBackMatterRe = RegExp(
+    r'^(?:PR[ÓO]LOGO|PREFACIO|INTRODUCCI[ÓO]N|RESUMEN|SUMARIO|CONCLUSI[ÓO]N|CONCLUSIONES|EP[IÍ]LOGO|AP[ÉE]NDICE(?:\s+[A-Z0-9]+)?|BIBLIOGRAF[IÍ]A|REFERENCIAS|GLOSARIO|AGRADECIMIENTOS|PROLOGUE|PREFACE|INTRODUCTION|ABSTRACT|SUMMARY|CONCLUSION|CONCLUSIONS|EPILOGUE|APPENDIX(?:\s+[A-Z0-9]+)?|BIBLIOGRAPHY|REFERENCES|GLOSSARY|ACKNOWLEDGMENTS?)(?:[\s:.\-–—]+.{0,45})?$',
+    caseSensitive: false,
+  );
+  static final _numberedHeadingRe = RegExp(
+    r'^(\d{1,2}(?:\.\d{1,2}){0,2})[\.)]?\s+([A-ZÁÉÍÓÚÜÑ][^\n]{2,85})$',
+  );
+  static final _romanHeadingRe = RegExp(
+    r'^([IVXLCDM]{1,5})\.\s+([A-ZÁÉÍÓÚÜÑ][^\n]{2,80})$',
+  );
+  static final _tocLeaderRe = RegExp(r'\.{3,}\s*\d+\s*$');
+
+  /// Extracts text and hierarchical Table of Contents from [pdfFile] locally.
   static Future<LocalPdfManifest> preparePdfFile(
     File pdfFile, {
     String languageOverride = 'auto',
@@ -82,31 +134,55 @@ class LocalPdfProcessor {
       final pageCount = document.pages.count;
       final extractor = PdfTextExtractor(document);
       final rawPages = <String>[];
+      final styledPages = <List<PdfStyledLine>>[];
+
       for (var i = 0; i < pageCount; i++) {
-        rawPages.add(extractor.extractText(startPageIndex: i, endPageIndex: i));
+        List<PdfStyledLine> styledLines = const [];
+        String pageText = '';
+        try {
+          final lines = extractor.extractTextLines(
+            startPageIndex: i,
+            endPageIndex: i,
+          );
+          if (lines.isNotEmpty) {
+            styledLines = lines
+                .map(
+                  (ln) => PdfStyledLine(
+                    text: ln.text.replaceAll(RegExp(r'\s+'), ' ').trim(),
+                    fontSize: ln.fontSize,
+                    pageIndex: i,
+                  ),
+                )
+                .where((ln) => ln.text.isNotEmpty)
+                .toList();
+            pageText = styledLines.map((ln) => ln.text).join('\n');
+          }
+        } catch (_) {
+          // Fall back to plain text extraction below.
+        }
+        if (pageText.trim().isEmpty) {
+          pageText = extractor.extractText(startPageIndex: i, endPageIndex: i);
+        }
+        rawPages.add(pageText);
+        styledPages.add(styledLines);
       }
 
-      final toc = <(String, int)>[];
+      // 1. Try recursive embedded PDF bookmarks first.
+      final bookmarkToc = <PdfTocItem>[];
       try {
-        final bookmarks = document.bookmarks;
-        for (var i = 0; i < bookmarks.count; i++) {
-          final bm = bookmarks[i];
-          final title = bm.title.trim();
-          final destPage = bm.destination?.page;
-          if (title.isNotEmpty && destPage != null) {
-            final pageIdx = document.pages.indexOf(destPage);
-            if (pageIdx >= 0 && pageIdx < pageCount) {
-              toc.add((title, pageIdx));
-            }
-          }
-        }
+        _collectBookmarks(document.bookmarks, document, 0, bookmarkToc);
       } catch (_) {
-        // Bookmarks are optional; fall back to paged sections.
+        // Bookmarks are optional.
       }
+
+      // 2. If bookmarks are missing or sparse, detect headings via typography + patterns.
+      final tocItems = bookmarkToc.length >= 2
+          ? bookmarkToc
+          : detectHeadingsFromStyledLines(styledPages);
 
       return preparePagesToManifest(
         rawPages: rawPages,
-        tocEntries: toc,
+        tocItems: tocItems,
         languageOverride: languageOverride,
         chunksPerBatch: chunksPerBatch,
         maxChunkChars: maxChunkChars,
@@ -116,10 +192,245 @@ class LocalPdfProcessor {
     }
   }
 
-  /// Pure function converting raw page strings into cleaned chapters and batches.
+  static void _collectBookmarks(
+    PdfBookmarkBase parent,
+    PdfDocument document,
+    int level,
+    List<PdfTocItem> out,
+  ) {
+    final pageCount = document.pages.count;
+    for (var i = 0; i < parent.count; i++) {
+      final bm = parent[i];
+      final title = bm.title.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final destPage = bm.destination?.page;
+      if (title.isNotEmpty && destPage != null) {
+        final pageIdx = document.pages.indexOf(destPage);
+        if (pageIdx >= 0 && pageIdx < pageCount) {
+          out.add(
+            PdfTocItem(
+              title: title,
+              pageIndex: pageIdx,
+              level: level.clamp(0, 2),
+              source: 'bookmarks',
+            ),
+          );
+        }
+      }
+      if (bm.count > 0 && level < 2) {
+        _collectBookmarks(bm, document, level + 1, out);
+      }
+    }
+  }
+
+  /// Detects hierarchical headings from styled PDF lines (font size + structural regexes).
+  static List<PdfTocItem> detectHeadingsFromStyledLines(
+    List<List<PdfStyledLine>> styledPages,
+  ) {
+    if (styledPages.isEmpty) return const [];
+
+    // Compute median body font size from normal prose lines (>= 20 chars).
+    final bodySizes = <double>[];
+    final firstCounts = <String, int>{};
+    final lastCounts = <String, int>{};
+
+    for (final page in styledPages) {
+      if (page.isNotEmpty) {
+        firstCounts[page.first.text] = (firstCounts[page.first.text] ?? 0) + 1;
+        lastCounts[page.last.text] = (lastCounts[page.last.text] ?? 0) + 1;
+      }
+      for (final ln in page) {
+        if (ln.text.length >= 20 && ln.fontSize > 0) {
+          bodySizes.add(ln.fontSize);
+        }
+      }
+    }
+
+    double medianFont = 0;
+    if (bodySizes.isNotEmpty) {
+      bodySizes.sort();
+      medianFont = bodySizes[bodySizes.length ~/ 2];
+    }
+
+    final minRepeat = (styledPages.length * 0.4).floor().clamp(2, styledPages.length);
+    final repeatedEdges = <String>{
+      for (final e in firstCounts.entries)
+        if (styledPages.length >= 3 && e.value >= minRepeat) e.key,
+      for (final e in lastCounts.entries)
+        if (styledPages.length >= 3 && e.value >= minRepeat) e.key,
+    };
+
+    final detected = <PdfTocItem>[];
+    final seenTitles = <String>{};
+
+    for (var pageIdx = 0; pageIdx < styledPages.length; pageIdx++) {
+      final pageLines = styledPages[pageIdx];
+      final pageCandidates = <(PdfTocItem, double)>[];
+
+      var i = 0;
+      while (i < pageLines.length) {
+        final ln = pageLines[i];
+        final text = ln.text.trim();
+        if (text.length < 3 ||
+            text.length > 110 ||
+            repeatedEdges.contains(text) ||
+            _pageNumberRe.hasMatch(text) ||
+            _tocLeaderRe.hasMatch(text)) {
+          i++;
+          continue;
+        }
+
+        final patternLevel = _matchHeadingPatternLevel(text);
+        int? level = patternLevel;
+        double score = patternLevel != null ? (3.0 - patternLevel) : 0.0;
+
+        if (medianFont > 0 && ln.fontSize > 0) {
+          final ratio = ln.fontSize / medianFont;
+          if (ratio >= 1.24 && !text.endsWith(',') && !text.endsWith(';')) {
+            level = level ?? 0;
+            score += ratio * 2.0;
+          } else if (ratio >= 1.12 &&
+              text.length <= 85 &&
+              !text.endsWith(',') &&
+              !text.endsWith(';') &&
+              !text.endsWith('.')) {
+            if (_looksLikeTitleLine(text)) {
+              level = level ?? 1;
+              score += ratio;
+            }
+          }
+        }
+
+        if (level != null) {
+          var combinedTitle = text;
+          // Merge a wrapped subtitle line directly below with matching font size.
+          if (i + 1 < pageLines.length) {
+            final next = pageLines[i + 1];
+            final sameFont = (next.fontSize - ln.fontSize).abs() <= 0.6;
+            if (sameFont &&
+                next.text.length >= 3 &&
+                next.text.length <= 75 &&
+                !repeatedEdges.contains(next.text) &&
+                !_pageNumberRe.hasMatch(next.text) &&
+                !_tocLeaderRe.hasMatch(next.text) &&
+                _matchHeadingPatternLevel(next.text) == null &&
+                (combinedTitle.length + next.text.length <= 105) &&
+                (_majorHeadingRe.hasMatch(combinedTitle) ||
+                    (medianFont > 0 && ln.fontSize / medianFont >= 1.24))) {
+              final sep = combinedTitle.endsWith(':') ||
+                      combinedTitle.endsWith('-') ||
+                      combinedTitle.endsWith('—')
+                  ? ' '
+                  : ': ';
+              combinedTitle = '$combinedTitle$sep${next.text}';
+              i++;
+            }
+          }
+
+          final normKey = '${combinedTitle.toLowerCase()}@$pageIdx';
+          if (seenTitles.add(normKey)) {
+            pageCandidates.add((
+              PdfTocItem(
+                title: combinedTitle,
+                pageIndex: pageIdx,
+                level: level.clamp(0, 2),
+                source: 'headings',
+              ),
+              score,
+            ));
+          }
+        }
+        i++;
+      }
+
+      // Keep at most 3 strongest headings per page to avoid noisy slides/lists.
+      if (pageCandidates.length > 3) {
+        pageCandidates.sort((a, b) => b.$2.compareTo(a.$2));
+        final top = pageCandidates.take(3).map((e) => e.$1).toList();
+        detected.addAll(top);
+      } else {
+        detected.addAll(pageCandidates.map((e) => e.$1));
+      }
+    }
+
+    return detected;
+  }
+
+  /// Detects headings from plain page text when styled line info is unavailable.
+  static List<PdfTocItem> detectHeadingsFromPlainPages(List<String> pages) {
+    final detected = <PdfTocItem>[];
+    final seen = <String>{};
+    for (var pageIdx = 0; pageIdx < pages.length; pageIdx++) {
+      final lines = pages[pageIdx]
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      var addedOnPage = 0;
+      for (final line in lines) {
+        if (addedOnPage >= 3) break;
+        if (line.length < 3 ||
+            line.length > 100 ||
+            _pageNumberRe.hasMatch(line) ||
+            _tocLeaderRe.hasMatch(line)) {
+          continue;
+        }
+        final level = _matchHeadingPatternLevel(line);
+        if (level != null && seen.add('${line.toLowerCase()}@$pageIdx')) {
+          detected.add(
+            PdfTocItem(
+              title: line,
+              pageIndex: pageIdx,
+              level: level,
+              source: 'headings',
+            ),
+          );
+          addedOnPage++;
+        }
+      }
+    }
+    return detected;
+  }
+
+  static int? _matchHeadingPatternLevel(String line) {
+    final trimmed = line.trim();
+    if (_majorHeadingRe.hasMatch(trimmed)) return 0;
+    if (_subHeadingRe.hasMatch(trimmed)) return 1;
+    if (trimmed.length <= 60 && _frontBackMatterRe.hasMatch(trimmed)) return 0;
+
+    final numMatch = _numberedHeadingRe.firstMatch(trimmed);
+    if (numMatch != null) {
+      final numPart = numMatch.group(1)!;
+      final rest = numMatch.group(2)!;
+      // Avoid matching sentences that happen to start with a number.
+      if (rest.endsWith('.') && rest.length > 55) return null;
+      final dots = '.'.allMatches(numPart).length;
+      return dots.clamp(0, 2);
+    }
+
+    if (_romanHeadingRe.hasMatch(trimmed) && !trimmed.endsWith('.')) {
+      return 0;
+    }
+
+    return null;
+  }
+
+  static bool _looksLikeTitleLine(String text) {
+    if (text.length < 3 || text.length > 85) return false;
+    final letters = text.replaceAll(RegExp(r'[^A-Za-zÁÉÍÓÚáéíóúÜüÑñ]'), '');
+    if (letters.length < 3) return false;
+    // ALL CAPS heading
+    if (letters == letters.toUpperCase()) return true;
+    // Starts with uppercase and does not have sentence-ending punctuation
+    final firstChar = text[0];
+    return firstChar == firstChar.toUpperCase() &&
+        firstChar != firstChar.toLowerCase();
+  }
+
+  /// Pure function converting raw page strings into cleaned chapters, TOC, and batches.
   static LocalPdfManifest preparePagesToManifest({
     required List<String> rawPages,
     List<(String, int)> tocEntries = const [],
+    List<PdfTocItem> tocItems = const [],
     String languageOverride = 'auto',
     int chunksPerBatch = 4,
     int maxChunkChars = 320,
@@ -141,15 +452,25 @@ class LocalPdfProcessor {
             ? languageOverride
             : detectLanguageSimple(cleanedPages.take(5).join('\n'));
 
-    final chapters = _buildChapters(cleanedPages, tocEntries);
+    final effectiveToc = <PdfTocItem>[
+      ...tocItems,
+      for (final (title, pageIdx) in tocEntries)
+        PdfTocItem(title: title, pageIndex: pageIdx, level: 0, source: 'bookmarks'),
+    ];
+    final resolvedToc = effectiveToc.isNotEmpty
+        ? effectiveToc
+        : detectHeadingsFromPlainPages(stripped);
+
+    final chapters = _buildChapters(cleanedPages, resolvedToc);
     final batches = <LocalBatch>[];
+    final builtToc = <TocEntry>[];
     var globalChunkIdx = 0;
     var batchIdx = 0;
 
     for (var chapIdx = 0; chapIdx < chapters.length; chapIdx++) {
-      final (chapTitle, chapText) = chapters[chapIdx];
+      final chap = chapters[chapIdx];
       final chunkTexts = splitIntoTtsChunks(
-        chapText,
+        chap.text,
         maxChars: maxChunkChars,
       );
       if (chunkTexts.isEmpty) continue;
@@ -165,17 +486,30 @@ class LocalPdfProcessor {
         );
       }
 
+      final startBatch = batchIdx;
       for (var i = 0; i < chapChunks.length; i += chunksPerBatch) {
         final end = (i + chunksPerBatch).clamp(0, chapChunks.length);
         batches.add(
           LocalBatch(
             batchIndex: batchIdx++,
             chapterIndex: chapIdx,
-            chapterTitle: chapTitle,
+            chapterTitle: chap.title,
             chunks: chapChunks.sublist(i, end),
           ),
         );
       }
+      final endBatch = batchIdx - 1;
+
+      builtToc.add(
+        TocEntry(
+          title: chap.title,
+          level: chap.level,
+          pageNumber: chap.pageIndex + 1,
+          startBatchIndex: startBatch,
+          endBatchIndex: endBatch,
+          source: chap.source,
+        ),
+      );
     }
 
     return LocalPdfManifest(
@@ -183,6 +517,7 @@ class LocalPdfProcessor {
       pageCount: cleanedPages.length,
       totalChars: totalChars,
       batches: batches,
+      tocEntries: builtToc,
     );
   }
 
@@ -349,52 +684,111 @@ class LocalPdfProcessor {
     return esScore >= enScore ? 'es' : 'en';
   }
 
-  static List<(String, String)> _buildChapters(
+  static List<_BuiltChapter> _buildChapters(
     List<String> cleanedPages,
-    List<(String, int)> tocEntries,
+    List<PdfTocItem> tocItems,
   ) {
     final totalPages = cleanedPages.length;
     if (totalPages == 0) return const [];
 
-    final deduped = <(String, int)>[];
-    final seenStarts = <int>{};
-    final sorted = List<(String, int)>.of(tocEntries)
-      ..sort((a, b) => a.$2.compareTo(b.$2));
-    for (final entry in sorted) {
-      if (entry.$2 >= 0 && entry.$2 < totalPages && seenStarts.add(entry.$2)) {
-        deduped.add(entry);
-      }
-    }
+    // Group valid TOC items by pageIndex while preserving document order.
+    final valid = tocItems
+        .where((e) => e.pageIndex >= 0 && e.pageIndex < totalPages)
+        .toList();
 
-    if (deduped.isEmpty) {
+    if (valid.isEmpty) {
       const sectionSize = 15;
-      final chapters = <(String, String)>[];
+      final chapters = <_BuiltChapter>[];
       for (var start = 0; start < totalPages; start += sectionSize) {
         final end = (start + sectionSize - 1).clamp(0, totalPages - 1);
         final label = totalPages <= sectionSize
             ? 'Documento completo'
             : 'Sección ${chapters.length + 1} (págs. ${start + 1}-${end + 1})';
         final text = cleanedPages.sublist(start, end + 1).join('\n\n');
-        if (text.trim().isNotEmpty) chapters.add((label, text));
+        if (text.trim().isNotEmpty) {
+          chapters.add(
+            _BuiltChapter(
+              title: label,
+              text: text,
+              pageIndex: start,
+              level: 0,
+              source: 'pages',
+            ),
+          );
+        }
       }
       return chapters;
     }
 
-    final chapters = <(String, String)>[];
-    if (deduped.first.$2 > 0) {
-      final introText = cleanedPages.sublist(0, deduped.first.$2).join('\n\n');
-      if (introText.trim().isNotEmpty) {
-        chapters.add(('Introducción', introText));
+    // Sort by pageIndex (stable within same page: lower level first).
+    final sorted = List<PdfTocItem>.of(valid)
+      ..sort((a, b) {
+        final cmp = a.pageIndex.compareTo(b.pageIndex);
+        if (cmp != 0) return cmp;
+        return a.level.compareTo(b.level);
+      });
+
+    // Pick one primary chapter boundary per distinct starting page so audio is never duplicated.
+    final distinct = <PdfTocItem>[];
+    final seenPages = <int>{};
+    for (final item in sorted) {
+      if (seenPages.add(item.pageIndex)) {
+        distinct.add(item);
       }
     }
-    for (var i = 0; i < deduped.length; i++) {
-      final (title, startIdx) = deduped[i];
-      final endIdx =
-          i + 1 < deduped.length ? deduped[i + 1].$2 - 1 : totalPages - 1;
+
+    final chapters = <_BuiltChapter>[];
+    if (distinct.first.pageIndex > 0) {
+      final introText =
+          cleanedPages.sublist(0, distinct.first.pageIndex).join('\n\n');
+      if (introText.trim().isNotEmpty) {
+        chapters.add(
+          _BuiltChapter(
+            title: 'Inicio / Portada',
+            text: introText,
+            pageIndex: 0,
+            level: 0,
+            source: distinct.first.source,
+          ),
+        );
+      }
+    }
+    for (var i = 0; i < distinct.length; i++) {
+      final item = distinct[i];
+      final startIdx = item.pageIndex;
+      final endIdx = i + 1 < distinct.length
+          ? distinct[i + 1].pageIndex - 1
+          : totalPages - 1;
       if (endIdx < startIdx) continue;
       final text = cleanedPages.sublist(startIdx, endIdx + 1).join('\n\n');
-      if (text.trim().isNotEmpty) chapters.add((title, text));
+      if (text.trim().isNotEmpty) {
+        chapters.add(
+          _BuiltChapter(
+            title: item.title,
+            text: text,
+            pageIndex: startIdx,
+            level: item.level,
+            source: item.source,
+          ),
+        );
+      }
     }
     return chapters;
   }
+}
+
+class _BuiltChapter {
+  const _BuiltChapter({
+    required this.title,
+    required this.text,
+    required this.pageIndex,
+    required this.level,
+    required this.source,
+  });
+
+  final String title;
+  final String text;
+  final int pageIndex;
+  final int level;
+  final String source;
 }
