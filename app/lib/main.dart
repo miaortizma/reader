@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
 import 'features/library/library_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'widgets/offline_status_bar.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -58,6 +59,20 @@ class _ReaderAppState extends State<ReaderApp> {
         ),
         useMaterial3: true,
       ),
+      builder: (context, child) {
+        return Column(
+          children: [
+            OfflineStatusBar(appState: _appState),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                child: child ?? const SizedBox.shrink(),
+              ),
+            ),
+          ],
+        );
+      },
       home: Scaffold(
         body: IndexedStack(
           index: _tabIndex,

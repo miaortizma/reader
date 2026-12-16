@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
+import 'package:reader/core/system/device_resource_monitor.dart';
 import 'package:reader/data/models/book_models.dart';
 
 void main() {
@@ -160,6 +161,15 @@ void main() {
         LocalKokoroTtsService.resolveSpeakerId(voice: '16', language: 'en'),
         16,
       );
+    });
+  });
+
+  group('DeviceResourceMonitor', () {
+    test('parses utime + stime ticks from Linux /proc/self/stat', () {
+      const sample =
+          '12345 (miaortizma.read) R 1 12345 12345 0 -1 4194304 100 0 0 0 420 85 0 0 20 0 12 0';
+      expect(DeviceResourceMonitor.parseProcSelfStatTicks(sample), 505);
+      expect(DeviceResourceMonitor.parseProcSelfStatTicks('invalid'), isNull);
     });
   });
 }
