@@ -225,6 +225,50 @@ class ReaderAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<BookRecord> updateBookSettings(
+    BookRecord book, {
+    required String language,
+    required TtsEngineOption engine,
+    required String voice,
+    bool resetAudio = true,
+  }) async {
+    final trimmedVoice = voice.trim();
+    final changed =
+        book.language != language ||
+        book.ttsEngine != engine.id ||
+        book.voice != trimmedVoice;
+
+    var updated = book.copyWith(
+      language: language,
+      ttsEngine: engine.id,
+      voice: trimmedVoice,
+      clearError: true,
+    );
+
+    if (resetAudio && changed) {
+      await db.deleteBatchesForBook(book.id);
+      try {
+        final audioDir = Directory(
+          p.join(File(book.pdfLocalPath).parent.path, 'audio'),
+        );
+        if (await audioDir.exists()) {
+          await audioDir.delete(recursive: true);
+        }
+      } catch (_) {}
+      updated = updated.copyWith(
+        status: BookStatus.queued,
+        totalBatches: 0,
+        completedBatches: 0,
+        lastBatchIndex: 0,
+        lastPositionMs: 0,
+      );
+    }
+
+    await db.upsertBook(updated);
+    await refreshBooks();
+    return updated;
+  }
+
   Future<void> deleteBook(BookRecord book) async {
     await db.deleteBook(book.id);
     try {

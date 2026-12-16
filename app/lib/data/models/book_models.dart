@@ -1,3 +1,9 @@
+class VoiceOption {
+  const VoiceOption(this.id, this.label);
+  final String id;
+  final String label;
+}
+
 enum TtsEngineOption {
   kokoroLocal(
     id: 'kokoro_local',
@@ -7,6 +13,18 @@ enum TtsEngineOption {
     defaultVoiceEn: 'af_heart',
     pipPackages: [],
     isLocal: true,
+    voices: [
+      VoiceOption('', 'Automática según idioma'),
+      VoiceOption('ef_dora', 'Dora (Español — Femenina)'),
+      VoiceOption('em_alex', 'Alex (Español — Masculina)'),
+      VoiceOption('af_heart', 'Heart (Inglés US — Femenina)'),
+      VoiceOption('af_bella', 'Bella (Inglés US — Femenina)'),
+      VoiceOption('af_sarah', 'Sarah (Inglés US — Femenina)'),
+      VoiceOption('am_michael', 'Michael (Inglés US — Masculina)'),
+      VoiceOption('am_adam', 'Adam (Inglés US — Masculina)'),
+      VoiceOption('bf_emma', 'Emma (Inglés UK — Femenina)'),
+      VoiceOption('bm_george', 'George (Inglés UK — Masculina)'),
+    ],
   ),
   kokoro(
     id: 'kokoro',
@@ -15,6 +33,18 @@ enum TtsEngineOption {
     defaultVoiceEs: 'ef_dora',
     defaultVoiceEn: 'af_heart',
     pipPackages: ['kokoro-onnx', 'soundfile'],
+    voices: [
+      VoiceOption('', 'Automática según idioma'),
+      VoiceOption('ef_dora', 'Dora (Español — Femenina)'),
+      VoiceOption('em_alex', 'Alex (Español — Masculina)'),
+      VoiceOption('af_heart', 'Heart (Inglés US — Femenina)'),
+      VoiceOption('af_bella', 'Bella (Inglés US — Femenina)'),
+      VoiceOption('af_sarah', 'Sarah (Inglés US — Femenina)'),
+      VoiceOption('am_michael', 'Michael (Inglés US — Masculina)'),
+      VoiceOption('am_adam', 'Adam (Inglés US — Masculina)'),
+      VoiceOption('bf_emma', 'Emma (Inglés UK — Femenina)'),
+      VoiceOption('bm_george', 'George (Inglés UK — Masculina)'),
+    ],
   ),
   qwen3(
     id: 'qwen3',
@@ -23,6 +53,13 @@ enum TtsEngineOption {
     defaultVoiceEs: 'Serena',
     defaultVoiceEn: 'Ryan',
     pipPackages: ['qwen-tts', 'soundfile'],
+    voices: [
+      VoiceOption('', 'Automática según idioma'),
+      VoiceOption('Serena', 'Serena (Femenina)'),
+      VoiceOption('Ryan', 'Ryan (Masculina)'),
+      VoiceOption('Vivian', 'Vivian (Femenina)'),
+      VoiceOption('Aiden', 'Aiden (Masculina)'),
+    ],
   ),
   chatterbox(
     id: 'chatterbox',
@@ -31,6 +68,9 @@ enum TtsEngineOption {
     defaultVoiceEs: '',
     defaultVoiceEn: '',
     pipPackages: ['chatterbox-tts', 'soundfile'],
+    voices: [
+      VoiceOption('', 'Voz por defecto (Multilingüe)'),
+    ],
   );
 
   const TtsEngineOption({
@@ -40,6 +80,7 @@ enum TtsEngineOption {
     required this.defaultVoiceEs,
     required this.defaultVoiceEn,
     required this.pipPackages,
+    required this.voices,
     this.isLocal = false,
   });
 
@@ -49,7 +90,13 @@ enum TtsEngineOption {
   final String defaultVoiceEs;
   final String defaultVoiceEn;
   final List<String> pipPackages;
+  final List<VoiceOption> voices;
   final bool isLocal;
+
+  String normalizeVoiceId(String voice) {
+    final trimmed = voice.trim();
+    return voices.any((v) => v.id == trimmed) ? trimmed : '';
+  }
 
   String defaultVoiceFor(String language) =>
       language.toLowerCase().startsWith('en') ? defaultVoiceEn : defaultVoiceEs;

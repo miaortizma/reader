@@ -198,11 +198,34 @@ class _BookCard extends StatelessWidget {
                 ),
                 PopupMenuButton<String>(
                   onSelected: (value) async {
-                    if (value == 'delete') {
+                    if (value == 'settings') {
+                      if (appState.conversionService.isRunning) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Pausa la conversión actual antes de cambiar los ajustes.',
+                            ),
+                          ),
+                        );
+                        return;
+                      }
+                      await showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        builder: (_) => _EditBookSettingsSheet(
+                          appState: appState,
+                          book: book,
+                        ),
+                      );
+                    } else if (value == 'delete') {
                       await appState.deleteBook(book);
                     }
                   },
                   itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'settings',
+                      child: Text('Configurar lectura'),
+                    ),
                     PopupMenuItem(value: 'delete', child: Text('Eliminar')),
                   ],
                 ),
@@ -263,6 +286,172 @@ class _BookCard extends StatelessWidget {
                       book.completedBatches > 0 ? 'Reanudar' : 'Convertir',
                     ),
                   ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EditBookSettingsSheet extends StatefulWidget {
+  const _EditBookSettingsSheet({
+    required this.appState,
+    required this.book,
+  });
+
+  final ReaderAppState appState;
+  final BookRecord book;
+
+  @override
+  State<_EditBookSettingsSheet> createState() => _EditBookSettingsSheetState();
+}
+
+class _EditBookSettingsSheetState extends State<_EditBookSettingsSheet> {
+  late TtsEngineOption _selectedEngine;
+  late String _selectedLanguage;
+  late String _selectedVoice;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedEngine = TtsEngineOption.fromId(widget.book.ttsEngine);
+    _selectedLanguage =
+        const {'auto', 'es', 'en'}.contains(widget.book.language)
+            ? widget.book.language
+            : 'auto';
+    _selectedVoice = _selectedEngine.normalizeVoiceId(widget.book.voice);
+  }
+
+  Future<void> _save({required bool startAfter}) async {
+    setState(() => _saving = true);
+    try {
+      final updated = await widget.appState.updateBookSettings(
+        widget.book,
+        language: _selectedLanguage,
+        engine: _selectedEngine,
+        voice: _selectedVoice,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      if (startAfter) {
+        widget.appState.startConversion(updated).catchError((Object e) {
+          debugPrint('Conversion error: $e');
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Configurar lectura',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              widget.book.title,
+              style: Theme.of(context).textTheme.bodySmall,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<TtsEngineOption>(
+              initialValue: _selectedEngine,
+              decoration: const InputDecoration(
+                labelText: 'Motor TTS',
+                border: OutlineInputBorder(),
+              ),
+              items: TtsEngineOption.values
+                  .map(
+                    (e) => DropdownMenuItem(
+                      value: e,
+                      child: Text(e.label),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) {
+                  setState(() {
+                    _selectedEngine = v;
+                    _selectedVoice = v.normalizeVoiceId(_selectedVoice);
+                  });
+                }
+              },
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _selectedEngine.subtitle,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedLanguage,
+              decoration: const InputDecoration(
+                labelText: 'Idioma',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: 'auto',
+                  child: Text('Detectar automáticamente'),
+                ),
+                DropdownMenuItem(value: 'es', child: Text('Español')),
+                DropdownMenuItem(value: 'en', child: Text('English')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedLanguage = v);
+              },
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              key: ValueKey('edit_voice_${_selectedEngine.id}'),
+              initialValue: _selectedEngine.normalizeVoiceId(_selectedVoice),
+              decoration: const InputDecoration(
+                labelText: 'Voz',
+                border: OutlineInputBorder(),
+              ),
+              items: _selectedEngine.voices
+                  .map(
+                    (v) => DropdownMenuItem(
+                      value: v.id,
+                      child: Text(v.label, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedVoice = v);
+              },
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _saving ? null : () => _save(startAfter: false),
+                    child: const Text('Guardar'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _saving ? null : () => _save(startAfter: true),
+                    icon: const Icon(Icons.bolt),
+                    label: const Text('Guardar y convertir'),
+                  ),
+                ),
               ],
             ),
           ],

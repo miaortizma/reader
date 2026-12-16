@@ -18,18 +18,17 @@ class UploadPdfSheet extends StatefulWidget {
 
 class _UploadPdfSheetState extends State<UploadPdfSheet> {
   final _titleController = TextEditingController();
-  final _voiceController = TextEditingController();
 
   File? _selectedFile;
   TtsEngineOption _selectedEngine = TtsEngineOption.kokoroLocal;
   String _selectedLanguage = 'auto';
+  String _selectedVoice = '';
   bool _startImmediately = true;
   bool _submitting = false;
 
   @override
   void dispose() {
     _titleController.dispose();
-    _voiceController.dispose();
     super.dispose();
   }
 
@@ -59,7 +58,7 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
         title: _titleController.text,
         language: _selectedLanguage,
         engine: _selectedEngine,
-        voice: _voiceController.text,
+        voice: _selectedVoice,
       );
       if (!mounted) return;
       Navigator.of(context).pop(book);
@@ -140,7 +139,12 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
                   )
                   .toList(),
               onChanged: (v) {
-                if (v != null) setState(() => _selectedEngine = v);
+                if (v != null) {
+                  setState(() {
+                    _selectedEngine = v;
+                    _selectedVoice = v.normalizeVoiceId(_selectedVoice);
+                  });
+                }
               },
             ),
             const SizedBox(height: 6),
@@ -149,14 +153,24 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _voiceController,
-              decoration: InputDecoration(
-                labelText: 'Voz (opcional)',
-                hintText:
-                    'Por defecto: ${_selectedEngine.defaultVoiceFor(_selectedLanguage == 'auto' ? 'es' : _selectedLanguage)}',
-                border: const OutlineInputBorder(),
+            DropdownButtonFormField<String>(
+              key: ValueKey('upload_voice_${_selectedEngine.id}'),
+              initialValue: _selectedEngine.normalizeVoiceId(_selectedVoice),
+              decoration: const InputDecoration(
+                labelText: 'Voz',
+                border: OutlineInputBorder(),
               ),
+              items: _selectedEngine.voices
+                  .map(
+                    (v) => DropdownMenuItem(
+                      value: v.id,
+                      child: Text(v.label, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedVoice = v);
+              },
             ),
             const SizedBox(height: 8),
             SwitchListTile(

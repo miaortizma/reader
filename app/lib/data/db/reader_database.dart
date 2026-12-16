@@ -94,6 +94,11 @@ class ReaderDatabase implements OwnedRuntimeStore {
     return BookRecord.fromMap(rows.first);
   }
 
+  Future<void> deleteBatchesForBook(String bookId) async {
+    final db = await database;
+    await db.delete('audio_batches', where: 'book_id = ?', whereArgs: [bookId]);
+  }
+
   Future<void> deleteBook(String bookId) async {
     final db = await database;
     await db.delete('audio_batches', where: 'book_id = ?', whereArgs: [bookId]);
