@@ -303,7 +303,7 @@ class EnglishPhonemizer {
       } else if (rest.startsWith('qu')) {
         buf.write('kw');
         i += 2;
-      } else if (rest.startsWith('ee') || rest.startsWith('ea')) {
+      } else if (rest.startsWith('ee') || rest.startsWith('ea') || rest.startsWith('ie')) {
         buf.write('i');
         i += 2;
       } else if (rest.startsWith('oo')) {

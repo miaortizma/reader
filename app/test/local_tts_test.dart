@@ -125,6 +125,22 @@ void main() {
       expect(decoded[1].title, 'Capítulo 1: Arquitectura');
       expect(decoded[2].startBatchIndex, manifest.tocEntries[2].startBatchIndex);
     });
+
+    test('heals PDF kerning-split capital letters without touching valid words', () {
+      final fixedEn = LocalPdfProcessor.healKerningSplitWords(
+        'Y ang Dong met Y e W enjie. T he book says I n 1967 A nd I am a reader of A book in Appendix B and C.',
+        language: 'en',
+      );
+      expect(fixedEn, contains('Yang Dong met Ye Wenjie.'));
+      expect(fixedEn, contains('The book says In 1967 And I am a reader of A book'));
+      expect(fixedEn, contains('Appendix B and C.'));
+
+      final fixedEs = LocalPdfProcessor.healKerningSplitWords(
+        'Y el libro de W enjie cuenta T odo.',
+        language: 'es',
+      );
+      expect(fixedEs, 'Y el libro de Wenjie cuenta Todo.');
+    });
   });
 
   group('SpanishPhonemizer', () {

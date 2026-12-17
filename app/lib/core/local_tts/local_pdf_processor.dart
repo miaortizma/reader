@@ -485,6 +485,10 @@ class LocalPdfProcessor {
             ? languageOverride
             : detectLanguageSimple(cleanedPages.take(5).join('\n'));
 
+    final healedPages = cleanedPages
+        .map((p) => healKerningSplitWords(p, language: detectedLang))
+        .toList();
+
     final effectiveToc = <PdfTocItem>[
       ...tocItems,
       for (final (title, pageIdx) in tocEntries)
@@ -494,7 +498,7 @@ class LocalPdfProcessor {
         ? effectiveToc
         : detectHeadingsFromPlainPages(stripped);
 
-    final chapters = _buildChapters(cleanedPages, resolvedToc);
+    final chapters = _buildChapters(healedPages, resolvedToc);
     final batches = <LocalBatch>[];
     final builtToc = <TocEntry>[];
     var globalChunkIdx = 0;
@@ -625,6 +629,65 @@ class LocalPdfProcessor {
       if (joined.isNotEmpty) paragraphs.add(joined);
     }
     return paragraphs.join('\n\n');
+  }
+
+  static const Set<String> _commonFunctionWords = {
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'has',
+    'have', 'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'to', 'was',
+    'were', 'with',
+    'al', 'con', 'de', 'del', 'el', 'en', 'es', 'la', 'las', 'lo', 'los',
+    'no', 'o', 'para', 'por', 'que', 'se', 'su', 'un', 'una', 'y',
+  };
+
+  /// Repairs PDF kerning/drop-cap splits where Syncfusion inserts a space
+  /// immediately after an overhanging capital letter (e.g. `Y ang` -> `Yang`,
+  /// `Y e W enjie` -> `Ye Wenjie`, `T he` -> `The`).
+  static String healKerningSplitWords(String text, {String language = 'en'}) {
+    if (text.isEmpty) return text;
+    final isEn = language.toLowerCase().startsWith('en');
+
+    // Letters that are never standalone 1-letter words in English or Spanish.
+    // In English, Y/O/E/U are also not standalone 1-letter words.
+    final pattern = isEn
+        ? RegExp(r'\b([B-HJ-Z])\s+([a-z]{1,})\b')
+        : RegExp(r'\b([B-DF-HJ-NP-TV-XZ])\s+([a-z]{2,})\b');
+
+    var healed = text.replaceAllMapped(pattern, (m) {
+      final cap = m.group(1)!;
+      final tail = m.group(2)!;
+      // Preserve patterns like "Section B and" or "Appendix C of"
+      if (tail.length >= 2 && _commonFunctionWords.contains(tail)) {
+        // Exception: "T he" -> "The" or "W as" -> "Was" or "H as" -> "Has"
+        final mergedLower = '${cap.toLowerCase()}$tail';
+        const knownCommonMerged = {
+          'the', 'this', 'that', 'they', 'them', 'then', 'there', 'their',
+          'was', 'were', 'with', 'when', 'what', 'where', 'which', 'while',
+          'who', 'why', 'has', 'had', 'have', 'her', 'his', 'him', 'for',
+          'from', 'not', 'nor', 'but', 'can', 'may', 'del', 'con', 'por',
+          'para', 'que', 'los', 'las',
+        };
+        if (knownCommonMerged.contains(mergedLower)) {
+          return '$cap$tail';
+        }
+        return m.group(0)!;
+      }
+      return '$cap$tail';
+    });
+
+    if (isEn) {
+      // Also heal common English drop-cap/kerning splits starting with A or I
+      // only when the tail is unambiguously a non-word fragment.
+      healed = healed.replaceAllMapped(
+        RegExp(r'\b(A)\s+(nd|fter|lso|bout|ll|gain|lways|round|cross|lthough)\b'),
+        (m) => '${m.group(1)}${m.group(2)}',
+      );
+      healed = healed.replaceAllMapped(
+        RegExp(r'\b(I)\s+(n|t|f|s|nto|ts|nstead|ndeed)\b'),
+        (m) => '${m.group(1)}${m.group(2)}',
+      );
+    }
+
+    return healed;
   }
 
   static List<String> splitIntoTtsChunks(
