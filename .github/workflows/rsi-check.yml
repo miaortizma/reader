@@ -16,10 +16,7 @@ jobs:
     steps:
       - name: Checkout repository (SHA-256 compatible)
         run: |
-          git init
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
-          git fetch --depth=1 origin "${{ github.sha }}"
-          git checkout FETCH_HEAD
+          git clone --depth=1 --branch "${{ github.head_ref || github.ref_name }}" "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
