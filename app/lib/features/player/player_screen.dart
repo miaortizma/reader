@@ -1,3 +1,4 @@
+import 'package:flutter/rendering.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -31,6 +32,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
   int? _pendingAutoPlayBatchIndex;
   int? _viewingBatchIndex;
 
+  // Bidirectional infinite-scroll state for the continuous karaoke reader.
+  final ScrollController _readerScrollController = ScrollController();
+  Key _centerKey = UniqueKey();
+  int _anchorListIndex = 0;
+  bool _autoFollow = true;
+  int? _lastAutoScrolledBatchIndex;
+  final Map<int, GlobalKey> _batchKeys = {};
+
   static const _speeds = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
 
   @override
@@ -43,7 +52,39 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void dispose() {
     widget.appState.removeListener(_onAppStateUpdate);
+    _readerScrollController.dispose();
     super.dispose();
+  }
+
+  void _recenterReaderOnBatch(int batchIndex) {
+    final listIdx = _batches.indexWhere((b) => b.batchIndex == batchIndex);
+    if (listIdx < 0) return;
+    _anchorListIndex = listIdx;
+    _centerKey = UniqueKey();
+    _autoFollow = true;
+    _lastAutoScrolledBatchIndex = batchIndex;
+    if (_readerScrollController.hasClients) {
+      _readerScrollController.jumpTo(0);
+    }
+  }
+
+  void _scrollToActiveIfNeeded(int activeBatchIndex) {
+    if (!_autoFollow || _lastAutoScrolledBatchIndex == activeBatchIndex) return;
+    _lastAutoScrolledBatchIndex = activeBatchIndex;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_autoFollow) return;
+      final ctx = _batchKeys[activeBatchIndex]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.22,
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        setState(() => _recenterReaderOnBatch(activeBatchIndex));
+      }
+    });
   }
 
   Future<void> _onAppStateUpdate() async {
@@ -101,6 +142,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
         } else {
           await widget.appState.playerService.appendNewBatches(_batches);
         }
+        final currentIdx = widget.appState.playerService.player.currentIndex ?? 0;
+        final loaded = widget.appState.playerService.loadedBatches;
+        if (currentIdx >= 0 && currentIdx < loaded.length) {
+          _recenterReaderOnBatch(loaded[currentIdx].batchIndex);
+        }
       } else {
         _showSectionsView = true;
       }
@@ -111,11 +157,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
-  Future<void> _jumpOrGenerateBatch(AudioBatchRecord batch) async {
+  Future<void> _jumpOrGenerateBatch(
+    AudioBatchRecord batch, {
+    bool recenter = true,
+  }) async {
     // Immediately open the Reader view so the user can read the text right away
     // even while the first sentence's audio is being generated.
     setState(() {
       _viewingBatchIndex = batch.batchIndex;
+      if (recenter || _showSectionsView) {
+        _recenterReaderOnBatch(batch.batchIndex);
+      } else {
+        _autoFollow = true;
+        _lastAutoScrolledBatchIndex = batch.batchIndex;
+      }
       _showSectionsView = false;
     });
 
@@ -265,6 +320,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Widget _buildKaraokeReader(BuildContext context, AudioPlayer player) {
     final colorScheme = Theme.of(context).colorScheme;
+    if (_batches.isEmpty) {
+      return const Center(
+        child: Text('Selecciona una sección para empezar a leer y escuchar.'),
+      );
+    }
+
     return StreamBuilder<int?>(
       stream: player.currentIndexStream,
       builder: (context, idxSnap) {
@@ -289,141 +350,218 @@ class _PlayerScreenState extends State<PlayerScreen> {
           current = _batchByIndex(_viewingBatchIndex!);
           waitingForAudio = current != null && !current.isDone;
         }
-        if (current == null) {
-          return const Center(
-            child: Text('Selecciona una sección para empezar a leer y escuchar.'),
+        current ??= _batches.first;
+
+        final activeBatchIndex = current.batchIndex;
+        _scrollToActiveIfNeeded(activeBatchIndex);
+
+        final safeAnchor = _anchorListIndex.clamp(0, _batches.length - 1);
+        final beforeCount = safeAnchor;
+        final afterCount = _batches.length - safeAnchor;
+
+        Widget buildItemAt(int listIdx) {
+          final batch = _batches[listIdx];
+          final isChapterStart =
+              listIdx == 0 ||
+              _batches[listIdx - 1].chapterIndex != batch.chapterIndex;
+          final isActive = batch.batchIndex == activeBatchIndex;
+          final isPast = batch.batchIndex < activeBatchIndex;
+          final itemKey = _batchKeys.putIfAbsent(
+            batch.batchIndex,
+            () => GlobalKey(),
+          );
+
+          return KeyedSubtree(
+            key: itemKey,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (isChapterStart) ...[
+                    SizedBox(height: listIdx == 0 ? 14 : 26),
+                    if (listIdx > 0) const Divider(height: 1),
+                    if (listIdx > 0) const SizedBox(height: 18),
+                    Text(
+                      batch.chapterTitle,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (isActive)
+                    _buildActiveKaraokeBatch(
+                      context,
+                      player: player,
+                      batch: batch,
+                      waitingForAudio: waitingForAudio,
+                    )
+                  else
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () =>
+                          _jumpOrGenerateBatch(batch, recenter: false),
+                      child: Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        child: Text(
+                          batch.fullText.isNotEmpty
+                              ? batch.fullText
+                              : 'Fragmento ${batch.batchIndex + 1}',
+                          style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                            fontSize: 20,
+                            height: 1.55,
+                            color: isPast
+                                ? colorScheme.onSurface.withAlpha(145)
+                                : colorScheme.onSurface.withAlpha(205),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           );
         }
 
-        // Gather the next few upcoming fragments of the same chapter so the
-        // reader screen feels like a full book page even during streaming.
-        final upcoming = _batches
-            .where(
-              (b) =>
-                  b.batchIndex > current!.batchIndex &&
-                  b.batchIndex <= current.batchIndex + 4 &&
-                  b.chapterIndex == current.chapterIndex,
-            )
-            .toList();
+        return Stack(
+          children: [
+            NotificationListener<UserScrollNotification>(
+              onNotification: (notification) {
+                if (notification.direction != ScrollDirection.idle &&
+                    _autoFollow) {
+                  setState(() => _autoFollow = false);
+                }
+                return false;
+              },
+              child: CustomScrollView(
+                controller: _readerScrollController,
+                center: _centerKey,
+                slivers: [
+                  if (beforeCount > 0)
+                    SliverList.builder(
+                      itemCount: beforeCount,
+                      itemBuilder: (context, i) =>
+                          buildItemAt(safeAnchor - 1 - i),
+                    ),
+                  SliverList.builder(
+                    key: _centerKey,
+                    itemCount: afterCount,
+                    itemBuilder: (context, i) => buildItemAt(safeAnchor + i),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 96)),
+                ],
+              ),
+            ),
+            if (!_autoFollow)
+              Positioned(
+                right: 16,
+                bottom: 16,
+                child: FilledButton.tonalIcon(
+                  onPressed: () {
+                    setState(() => _recenterReaderOnBatch(activeBatchIndex));
+                  },
+                  icon: const Icon(Icons.my_location, size: 18),
+                  label: const Text('Volver al audio'),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
 
-        return StreamBuilder<Duration>(
-          stream: player.positionStream,
-          builder: (context, posSnap) {
-            final posSec = (posSnap.data ?? Duration.zero).inMilliseconds / 1000.0;
-            final timings = waitingForAudio ? const <ChunkTiming>[] : current!.chunkTimings;
+  Widget _buildActiveKaraokeBatch(
+    BuildContext context, {
+    required AudioPlayer player,
+    required AudioBatchRecord batch,
+    required bool waitingForAudio,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final timings = waitingForAudio ? const <ChunkTiming>[] : batch.chunkTimings;
 
-            return ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colorScheme.primaryContainer.withAlpha(110),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colorScheme.primary.withAlpha(90), width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (waitingForAudio) ...[
+            Row(
               children: [
+                const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
                 Text(
-                  current!.chapterTitle,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  'Generando audio...',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: colorScheme.primary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 4),
-                Row(
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (timings.isEmpty)
+            Text(
+              batch.fullText.isNotEmpty
+                  ? batch.fullText
+                  : 'Preparando lectura...',
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                fontSize: 21,
+                height: 1.55,
+              ),
+            )
+          else
+            StreamBuilder<Duration>(
+              stream: player.positionStream,
+              builder: (context, posSnap) {
+                final posSec =
+                    (posSnap.data ?? Duration.zero).inMilliseconds / 1000.0;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Fragmento ${current.batchIndex + 1} de ${_batches.length}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    if (waitingForAudio) ...[
-                      const SizedBox(width: 10),
-                      const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Generando audio...',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colorScheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 16),
-                if (timings.isEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: colorScheme.primaryContainer.withAlpha(75),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      current.fullText.isNotEmpty
-                          ? current.fullText
-                          : 'Preparando lectura...',
-                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        fontSize: 21,
-                        height: 1.55,
-                      ),
-                    ),
-                  )
-                else
-                  ...timings.map((chunk) {
-                    final isActiveChunk =
-                        posSec >= chunk.startSec && posSec <= chunk.endSec + 0.35;
-                    final isPastChunk = posSec > chunk.endSec + 0.35;
-                    return GestureDetector(
-                      onTap: () => player.seek(
-                        Duration(milliseconds: (chunk.startSec * 1000).round()),
-                      ),
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 14),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isActiveChunk
-                              ? colorScheme.primaryContainer.withAlpha(110)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(12),
+                    for (var i = 0; i < timings.length; i++) ...[
+                      GestureDetector(
+                        onTap: () => player.seek(
+                          Duration(
+                            milliseconds: (timings[i].startSec * 1000).round(),
+                          ),
                         ),
                         child: _buildHighlightedWords(
                           context,
-                          chunk: chunk,
+                          chunk: timings[i],
                           posSec: posSec,
-                          isActive: isActiveChunk,
-                          isPast: isPastChunk,
+                          isActive:
+                              posSec >= timings[i].startSec &&
+                              posSec <= timings[i].endSec + 0.35,
+                          isPast: posSec > timings[i].endSec + 0.35,
                         ),
                       ),
-                    );
-                  }),
-                if (upcoming.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  ...upcoming.map(
-                    (nextBatch) => Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => _jumpOrGenerateBatch(nextBatch),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          child: Text(
-                            nextBatch.fullText,
-                            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                              fontSize: 20,
-                              height: 1.55,
-                              color: colorScheme.onSurface.withAlpha(165),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            );
-          },
-        );
-      },
+                      if (i < timings.length - 1) const SizedBox(height: 10),
+                    ],
+                  ],
+                );
+              },
+            ),
+        ],
+      ),
     );
   }
 
