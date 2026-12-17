@@ -251,7 +251,9 @@ class _BookCard extends StatelessWidget {
               LinearProgressIndicator(value: book.progress),
             ],
             const SizedBox(height: 10),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 FilledButton.icon(
                   onPressed: () {
@@ -273,7 +275,6 @@ class _BookCard extends StatelessWidget {
                     book.hasPlayableAudio ? 'Escuchar' : 'Contenido',
                   ),
                 ),
-                if (canConvert) const SizedBox(width: 8),
                 if (canConvert)
                   OutlinedButton.icon(
                     onPressed: () {
