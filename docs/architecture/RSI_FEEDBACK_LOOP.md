@@ -41,19 +41,23 @@ Every bug previously caught by a human is permanently converted into a fast regr
 - **Out-of-Order Playlist Sync:** Simulates chaotic jump sequences (`[42, 3, 99, 17, 0, 41, 43, 18, 1]`) and asserts strict 1:1 ascending playlist alignment.
 - **Growth Rule:** Every time a new bug is discovered (by agent or human), add a fixture to `rsi_eval_suite_test.dart` *before* fixing it so it can never regress.
 
-### Layer 3 — Headless UI & Zero-Overflow Harness (`app/test/rsi_ui_harness_test.dart`) (< 4s local)
+### Layer 3 — Headless UI, Zero-Overflow & Visual PNG Capture (`app/test/rsi_ui_harness_test.dart`) (< 6s local, zero phone/emulator needed)
 - Renders full app screens (`ReaderApp`, `OfflineStatusBar`, `LibraryScreen`, `PlayerScreen`, `SettingsScreen`, `ExpansionPacksScreen`) at multiple phone viewports:
   - **Galaxy S25 Ultra logical viewport:** `412 × 915`
   - **Compact Android viewport:** `360 × 780`
-- Hooks `FlutterError.onError` and **fails automatically** on any `RenderFlex overflowed`, layout assertion, or unhandled widget exception.
+- **Exports real PNG screenshots** via `RenderRepaintBoundary.toImage()` into `build/rsi_screenshots/` (`library_s25.png`, `settings_s25.png`, `library_compact.png`, `settings_compact.png`) so agents can visually inspect layout, typography, spacing, and contrast with `read_file` **even on a 7.7 GB RAM PC with no Android device connected**.
+- Fails automatically on any `RenderFlex overflowed`, layout assertion, or unhandled widget exception.
 - Tests real user interactions (`tester.tap`, scrolling, menu open/close, state transitions).
 
-### Layer 4 — Live Android Device Vision & Crash Loop (`scripts/rsi_gate.ps1 -Device`) (~10s when S25 Ultra is connected)
-When a real Android device (or emulator) is attached via ADB, agents gain **direct eyes and telemetry**:
-1. Clears `logcat` (`adb logcat -c`) and launches `com.miaortizma.reader/.MainActivity`.
-2. Captures a live PNG screenshot (`adb exec-out screencap -p`) saved to `build/rsi_screenshots/` — agents inspect the PNG directly via `read_file` to verify visual hierarchy, contrast, spacing, and icons.
-3. Dumps the live Android accessibility/view tree (`adb shell uiautomator dump`) so agents can verify exact widget bounds, labels, and tap targets (and optionally drive taps with `adb shell input tap x y`).
-4. Scans `adb logcat -d` for `FATAL EXCEPTION`, `FlutterError`, `RenderFlex overflowed`, or `Unhandled Exception` and fails the gate immediately if any appear.
+### Layer 4 — Headless Android Emulator (Cloud KVM CI + Local AVD Fallback) & Live ADB Loop
+Agents can interact with the real compiled Android APK **without any physical phone connected**:
+1. **Cloud KVM Android API 34 Emulator (`.github/workflows/rsi-emulator.yml`):**
+   - Runs on `ubuntu-latest` (16 GB RAM + KVM hardware acceleration via `reactivecircus/android-emulator-runner@v2`).
+   - Builds the APK, boots a headless Pixel 7 (Android 14 / API 34) emulator, installs and launches `com.miaortizma.reader/.MainActivity`.
+   - Drives real Android UI interactions (`adb shell input tap`, `uiautomator dump`, `screencap -p`), scans `adb logcat` for `FATAL EXCEPTION` / `FlutterError` / `RenderFlex overflowed`, and uploads screenshots + UI XML trees + logcat as downloadable artifacts (`rsi-emulator-artifacts`).
+2. **Local Emulator / Physical Device (`scripts/rsi_gate.ps1 -Emulator` or `-Device`):**
+   - On workstations with an Android AVD installed, `-Emulator` automatically boots the AVD headless (`-no-window -no-audio -gpu swiftshader_indirect`), waits for `sys.boot_completed`, and runs the same screenshot + `uiautomator` + `logcat` verification loop.
+   - When the user's Galaxy S25 Ultra is connected, `-Device` runs directly on the physical phone in ~10s.
 
 ### Layer 5 — CI Continuous Gate & Future Audio Round-Trip Eval (`.github/workflows/rsi-check.yml`)
 - Runs Layers 1–3 automatically on every push and PR touching `app/**`.
@@ -74,5 +78,6 @@ When fanning out features from `docs/product/TWO_WEEK_PLAYSTORE_PLAN.md`:
 
 - [rsi_eval_suite_test.dart](../../app/test/rsi_eval_suite_test.dart) — Deterministic PDF, TOC, phonemizer, and playlist sync evals.
 - [rsi_ui_harness_test.dart](../../app/test/rsi_ui_harness_test.dart) — Headless multi-viewport UI & zero-overflow harness.
-- [rsi_gate.ps1](../../scripts/rsi_gate.ps1) — Single-command local + live ADB screenshot/logcat gate.
-- [rsi-check.yml](../../.github/workflows/rsi-check.yml) — Automated GitHub Actions RSI gate on every push/PR.
+- [rsi_gate.ps1](../../scripts/rsi_gate.ps1) — Single-command local + local AVD emulator + live ADB screenshot/logcat gate.
+- [rsi-check.yml](../../.github/workflows/rsi-check.yml) — Fast GitHub Actions static + eval + headless UI gate on every push/PR.
+- [rsi-emulator.yml](../../.github/workflows/rsi-emulator.yml) — Cloud KVM Android API 34 Emulator E2E interaction, screenshot, and logcat gate.

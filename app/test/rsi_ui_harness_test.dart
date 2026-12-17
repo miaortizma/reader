@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reader/app_state.dart';
@@ -67,32 +71,60 @@ void main() {
     );
   }
 
+  Future<void> capturePng(
+    WidgetTester tester,
+    GlobalKey boundaryKey,
+    String fileName,
+  ) async {
+    await tester.runAsync(() async {
+      final boundary =
+          boundaryKey.currentContext?.findRenderObject()
+              as RenderRepaintBoundary?;
+      if (boundary == null) return;
+      final image = await boundary.toImage(pixelRatio: 1.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (byteData == null) return;
+      final outDir = Directory('../build/rsi_screenshots');
+      outDir.createSync(recursive: true);
+      final file = File('${outDir.path}/$fileName');
+      file.writeAsBytesSync(byteData.buffer.asUint8List());
+    });
+  }
+
   group('RSI UI Harness — Layout, Overflow & Interaction Checks', () {
     for (final entry in const [
-      ('S25 Ultra (412x915)', Size(412, 915)),
-      ('Compact Android (360x780)', Size(360, 780)),
+      ('S25 Ultra (412x915)', 's25', Size(412, 915)),
+      ('Compact Android (360x780)', 'compact', Size(360, 780)),
     ]) {
       testWidgets('renders cleanly at ${entry.$1} with zero overflow', (
         tester,
       ) async {
-        tester.view.physicalSize = entry.$2;
+        tester.view.physicalSize = entry.$3;
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
+        final captureKey = GlobalKey();
         final state = _RsiStubAppState(
           initialBooks: [sampleBook()],
           kokoroReady: true,
         );
         addTearDown(state.dispose);
 
-        await tester.pumpWidget(ReaderApp(appState: state));
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: captureKey,
+            child: ReaderApp(appState: state),
+          ),
+        );
         await tester.pumpAndSettle();
 
         // Persistent Offline Status Bar is always visible at the top.
         expect(find.text('MODO OFFLINE'), findsOneWidget);
         expect(find.text('The Three-Body Problem'), findsOneWidget);
         expect(find.text('Contenido'), findsOneWidget);
+        await capturePng(tester, captureKey, 'library_${entry.$2}.png');
 
         // Open book contextual menu and verify Configurar lectura + Eliminar.
         await tester.tap(find.byType(PopupMenuButton<String>).first);
@@ -106,6 +138,7 @@ void main() {
         await tester.tap(find.text('Colab GPU'));
         await tester.pumpAndSettle();
         expect(find.text('Ajustes de Motores TTS'), findsOneWidget);
+        await capturePng(tester, captureKey, 'settings_${entry.$2}.png');
       });
     }
 

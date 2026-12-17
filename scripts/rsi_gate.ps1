@@ -1,11 +1,14 @@
 param(
     [switch]$Device,
+    [switch]$Emulator,
+    [string]$AvdName = "",
     [string]$ScreenshotDir = "build\rsi_screenshots"
 )
 
 $ErrorActionPreference = "Stop"
 $flutter = "C:\src\flutter\bin\flutter.bat"
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+$emulatorBin = "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $appDir = Join-Path $repoRoot "app"
 
@@ -28,8 +31,8 @@ try {
     Pop-Location
 }
 
-if ($Device) {
-    Write-Output "=== [RSI GATE 3/3] Live Android Device Smoke, Screenshot & Logcat Scan ==="
+if ($Device -or $Emulator) {
+    Write-Output "=== [RSI GATE 3/3] Live Android Device / Emulator Smoke, Screenshot & Logcat Scan ==="
     & $adb start-server | Out-Null
     $serial = $null
     foreach ($line in (& $adb devices)) {
@@ -38,6 +41,31 @@ if ($Device) {
             break
         }
     }
+
+    if (-not $serial -and $Emulator) {
+        if (Test-Path $emulatorBin) {
+            $avds = & $emulatorBin -list-avds
+            $targetAvd = if ($AvdName) { $AvdName } elseif ($avds) { $avds[0] } else { $null }
+            if ($targetAvd) {
+                Write-Output "BOOTING_LOCAL_AVD: $targetAvd"
+                Start-Process -FilePath $emulatorBin -ArgumentList @("-avd", $targetAvd, "-no-window", "-no-audio", "-gpu", "swiftshader_indirect", "-no-boot-anim") -WindowStyle Hidden
+                & $adb wait-for-device
+                for ($i = 0; $i -lt 30; $i++) {
+                    $boot = (& $adb shell getprop sys.boot_completed 2>$null).Trim()
+                    if ($boot -eq "1") { break }
+                    Start-Sleep -Seconds 2
+                }
+                foreach ($line in (& $adb devices)) {
+                    if ($line -match '^(\S+)\s+device$') { $serial = $Matches[1]; break }
+                }
+            } else {
+                Write-Output "RSI_EMULATOR: NO_LOCAL_AVD_CONFIGURED (use GitHub Actions workflow rsi-emulator.yml for cloud KVM emulator)"
+            }
+        } else {
+            Write-Output "RSI_EMULATOR: NO_LOCAL_EMULATOR_BINARY (use GitHub Actions workflow rsi-emulator.yml for cloud KVM emulator)"
+        }
+    }
+
     if (-not $serial) {
         Write-Output "RSI_DEVICE: NO_DEVICE_CONNECTED"
         exit 0
