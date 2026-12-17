@@ -54,34 +54,7 @@ jobs:
           profile: pixel_7
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            set -e
-            mkdir -p build/emulator_rsi
-            adb wait-for-device
-            adb install -r app/build/app/outputs/flutter-apk/app-debug.apk
-            adb logcat -c
-            adb shell am start -n com.miaortizma.reader/.MainActivity
-            sleep 6
-
-            # Capture Library screen + UI tree
-            adb exec-out screencap -p > build/emulator_rsi/01_library.png
-            adb shell uiautomator dump /sdcard/ui_01.xml
-            adb pull /sdcard/ui_01.xml build/emulator_rsi/01_library.xml
-
-            # Tap Settings / Colab GPU tab (bottom-right navigation bar)
-            adb shell input tap 810 2260
-            sleep 2
-            adb exec-out screencap -p > build/emulator_rsi/02_settings.png
-            adb shell uiautomator dump /sdcard/ui_02.xml
-            adb pull /sdcard/ui_02.xml build/emulator_rsi/02_settings.xml
-
-            # Dump logcat and fail on any fatal crash or Flutter layout overflow
-            adb logcat -d -t 400 > build/emulator_rsi/logcat.txt
-            if grep -E "FATAL EXCEPTION|FlutterError|RenderFlex overflowed|Unhandled Exception" build/emulator_rsi/logcat.txt; then
-              echo "RSI_EMULATOR_STATUS: FAILED_LOGCAT"
-              exit 1
-            fi
-            echo "RSI_EMULATOR_STATUS: PASSED"
+          script: sed -i 's/\r$//' scripts/emulator_rsi_smoke.sh && bash scripts/emulator_rsi_smoke.sh com.miaortizma.reader.debug com.miaortizma.reader.MainActivity app/build/app/outputs/flutter-apk/app-debug.apk
 
       - name: Upload Emulator Screenshots, UI Trees & Logcat
         if: always()
