@@ -19,6 +19,8 @@ void main() {
         ('T he T hree-B ody P roblem', 'The Three-Body Problem'),
         ('I n 1967, A nd I am reading A book.', 'In 1967, And I am reading A book.'),
         ('See Appendix B and C for details.', 'See Appendix B and C for details.'),
+        ("That' s why it’ s true, don’ t worry, you’ re fine.", "That's why it's true, don't worry, you're fine."),
+        ("I’ m sure we’ ve seen he’ ll know humanity’ s fate.", "I'm sure we've seen he'll know humanity's fate."),
       ];
 
       for (final (input, expected) in cases) {
@@ -83,7 +85,21 @@ void main() {
       'in': 'ɪn',
       'two': 'tu',
       'thousand': 'θˈWzənd',
+      'what': 'wˈʌt',
+      'it': 'ɪt',
+      'not': 'nˈɑt',
     };
+
+    test('heals apostrophe-split contractions like "that\' s" into proper IPA', () {
+      final ipa = EnglishPhonemizer.phonemize(
+        "That' s what it’ s about, don’ t doubt it.",
+        lexicon: sampleLexicon,
+      );
+      // "that's" -> ðæts (single merged token, NOT "ðæt ɛs")
+      expect(ipa, contains('ðæts'));
+      expect(ipa, isNot(contains('ðæt ɛs')));
+      expect(ipa, contains('ɪts'));
+    });
 
     test('produces non-empty IPA for every word (0% drop rate on tricky prose)', () {
       const trickySentences = [

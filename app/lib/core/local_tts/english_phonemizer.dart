@@ -89,6 +89,16 @@ class EnglishPhonemizer {
         .replaceAll('–', ' ')
         .replaceAll('&', ' and ');
 
+    // Heal PDF-split apostrophes in contractions/possessives ("that' s" -> "that's").
+    text = text.replaceAllMapped(
+      RegExp(r"([A-Za-z]+)\s*'\s+(s|t|re|ve|ll|d|m)\b", caseSensitive: false),
+      (m) => "${m.group(1)}'${m.group(2)}",
+    );
+    text = text.replaceAllMapped(
+      RegExp(r"([A-Za-z]+)\s+'(s|t|re|ve|ll|d|m)\b", caseSensitive: false),
+      (m) => "${m.group(1)}'${m.group(2)}",
+    );
+
     for (final (re, replacement) in _abbreviations) {
       text = text.replaceAll(re, replacement);
     }
@@ -193,11 +203,49 @@ class EnglishPhonemizer {
     final direct = lexicon[lower];
     if (direct != null) return direct;
 
-    // 4. Possessive / contractions (humanity's, world's).
+    // 4. Possessives & common contractions (humanity's, that's, don't, you're, I'm, we've, he'll).
     if (lower.endsWith("'s") && lower.length > 2) {
       final base = lower.substring(0, lower.length - 2);
       final baseIpa = lexicon[base] ?? _morphologyOrG2p(base, lexicon);
       return _appendPluralSuffix(baseIpa);
+    }
+    if (lower.endsWith("n't") && lower.length > 3) {
+      const irregularNt = {
+        "don't": 'dˈOnt',
+        "won't": 'wˈOnt',
+        "can't": 'kˈænt',
+        "shan't": 'ʃˈænt',
+        "ain't": 'ˈAnt',
+      };
+      if (irregularNt.containsKey(lower)) return irregularNt[lower]!;
+      final base = lower.substring(0, lower.length - 3);
+      final baseIpa = lexicon[base] ?? _morphologyOrG2p(base, lexicon);
+      return '$baseIpaənt';
+    }
+    if (lower.endsWith("'re") && lower.length > 3) {
+      final base = lower.substring(0, lower.length - 3);
+      final baseIpa = lexicon[base] ?? _morphologyOrG2p(base, lexicon);
+      return '$baseIpaɹ';
+    }
+    if (lower.endsWith("'ve") && lower.length > 3) {
+      final base = lower.substring(0, lower.length - 3);
+      final baseIpa = lexicon[base] ?? _morphologyOrG2p(base, lexicon);
+      return '${baseIpa}v';
+    }
+    if (lower.endsWith("'ll") && lower.length > 3) {
+      final base = lower.substring(0, lower.length - 3);
+      final baseIpa = lexicon[base] ?? _morphologyOrG2p(base, lexicon);
+      return '${baseIpa}l';
+    }
+    if (lower.endsWith("'m") && lower.length > 2) {
+      final base = lower.substring(0, lower.length - 2);
+      final baseIpa = lexicon[base] ?? _morphologyOrG2p(base, lexicon);
+      return '${baseIpa}m';
+    }
+    if (lower.endsWith("'d") && lower.length > 2) {
+      final base = lower.substring(0, lower.length - 2);
+      final baseIpa = lexicon[base] ?? _morphologyOrG2p(base, lexicon);
+      return '${baseIpa}d';
     }
     if (lower.endsWith("'") && lower.length > 1) {
       final base = lower.substring(0, lower.length - 1);

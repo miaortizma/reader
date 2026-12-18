@@ -652,7 +652,27 @@ class LocalPdfProcessor {
         ? RegExp(r'\b([B-HJ-Z])\s+([a-z]{1,})\b')
         : RegExp(r'\b([B-DF-HJ-NP-TV-XZ])\s+([a-z]{2,})\b');
 
-    var healed = text.replaceAllMapped(pattern, (m) {
+    var healed = text;
+    if (isEn) {
+      // Heal PDF kerning spaces around apostrophes in English contractions & possessives:
+      // e.g. "that' s" / "that’ s" / "that 's" -> "that's", "don’ t" -> "don't", "you’ re" -> "you're".
+      healed = healed.replaceAllMapped(
+        RegExp(
+          r"([A-Za-z]+)\s*['’‘]\s+(s|t|re|ve|ll|d|m)\b",
+          caseSensitive: false,
+        ),
+        (m) => "${m.group(1)}'${m.group(2)}",
+      );
+      healed = healed.replaceAllMapped(
+        RegExp(
+          r"([A-Za-z]+)\s+['’‘](s|t|re|ve|ll|d|m)\b",
+          caseSensitive: false,
+        ),
+        (m) => "${m.group(1)}'${m.group(2)}",
+      );
+    }
+
+    healed = healed.replaceAllMapped(pattern, (m) {
       final cap = m.group(1)!;
       final tail = m.group(2)!;
       // Preserve patterns like "Section B and" or "Appendix C of"
