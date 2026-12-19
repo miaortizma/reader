@@ -1,4 +1,3 @@
-import 'package:flutter/rendering.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -37,6 +36,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Key _centerKey = UniqueKey();
   int _anchorListIndex = 0;
   bool _autoFollow = true;
+  bool _isProgrammaticScroll = false;
   int? _lastAutoScrolledBatchIndex;
   final Map<int, GlobalKey> _batchKeys = {};
 
@@ -71,16 +71,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _scrollToActiveIfNeeded(int activeBatchIndex) {
     if (!_autoFollow || _lastAutoScrolledBatchIndex == activeBatchIndex) return;
     _lastAutoScrolledBatchIndex = activeBatchIndex;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || !_autoFollow) return;
       final ctx = _batchKeys[activeBatchIndex]?.currentContext;
       if (ctx != null) {
-        Scrollable.ensureVisible(
-          ctx,
-          alignment: 0.22,
-          duration: const Duration(milliseconds: 320),
-          curve: Curves.easeOutCubic,
-        );
+        _isProgrammaticScroll = true;
+        try {
+          await Scrollable.ensureVisible(
+            ctx,
+            alignment: 0.25,
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeOutCubic,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+          );
+        } finally {
+          _isProgrammaticScroll = false;
+        }
       } else {
         setState(() => _recenterReaderOnBatch(activeBatchIndex));
       }
@@ -432,9 +438,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
         return Stack(
           children: [
-            NotificationListener<UserScrollNotification>(
+            NotificationListener<ScrollStartNotification>(
               onNotification: (notification) {
-                if (notification.direction != ScrollDirection.idle &&
+                // Only disable auto-follow on a genuine human finger drag,
+                // never on programmatic Scrollable.ensureVisible animations.
+                if (notification.dragDetails != null &&
+                    !_isProgrammaticScroll &&
                     _autoFollow) {
                   setState(() => _autoFollow = false);
                 }
