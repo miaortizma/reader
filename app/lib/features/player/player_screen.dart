@@ -18,7 +18,8 @@ class PlayerScreen extends StatefulWidget {
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends State<PlayerScreen> {
+class _PlayerScreenState extends State<PlayerScreen>
+    with WidgetsBindingObserver {
   List<AudioBatchRecord> _batches = const [];
   List<TocEntry> _tocEntries = const [];
   bool _loading = true;
@@ -45,12 +46,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.appState.addListener(_onAppStateUpdate);
     _initPlayer();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      widget.appState.playerService.saveCheckpointNow();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.appState.playerService.saveCheckpointNow();
+    widget.appState.refreshBooks();
     widget.appState.removeListener(_onAppStateUpdate);
     _readerScrollController.dispose();
     super.dispose();
@@ -103,7 +117,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (hasPlayable) {
       if (widget.appState.playerService.currentBookId != widget.book.id) {
         try {
-          await widget.appState.playerService.loadBook(widget.book, batches);
+          await widget.appState.playerService.loadBook(
+            latestBook ?? widget.book,
+            batches,
+          );
         } catch (_) {}
       } else {
         try {
@@ -138,13 +155,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Future<void> _initPlayer() async {
     try {
-      final outline = await widget.appState.ensureBookOutline(widget.book);
+      final freshBook =
+          await widget.appState.db.getBook(widget.book.id) ?? widget.book;
+      final outline = await widget.appState.ensureBookOutline(freshBook);
       _batches = outline.batches;
       _tocEntries = outline.tocEntries;
       final hasPlayable = _batches.any((b) => b.isDone);
       if (hasPlayable) {
-        if (widget.appState.playerService.currentBookId != widget.book.id) {
-          await widget.appState.playerService.loadBook(widget.book, _batches);
+        if (widget.appState.playerService.currentBookId != freshBook.id) {
+          await widget.appState.playerService.loadBook(freshBook, _batches);
         } else {
           await widget.appState.playerService.appendNewBatches(_batches);
         }

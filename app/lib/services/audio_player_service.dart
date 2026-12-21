@@ -18,6 +18,7 @@ class AudioPlayerService {
   String? _currentBookId;
   List<AudioBatchRecord> _loadedBatches = [];
   StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<int?>? _indexSub;
   DateTime _lastSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _sessionConfigured = false;
 
@@ -30,6 +31,8 @@ class AudioPlayerService {
     if (_currentBookId != bookId) return;
     await _positionSub?.cancel();
     _positionSub = null;
+    await _indexSub?.cancel();
+    _indexSub = null;
     try {
       await _player.stop();
       await _player.clearAudioSources();
@@ -86,11 +89,25 @@ class AudioPlayerService {
     await _positionSub?.cancel();
     _positionSub = _player.positionStream.listen((pos) {
       final now = DateTime.now();
-      if (now.difference(_lastSavedAt) >= const Duration(seconds: 4)) {
+      if (now.difference(_lastSavedAt) >= const Duration(seconds: 3)) {
         _lastSavedAt = now;
         _persistCheckpoint(pos);
       }
     });
+
+    await _indexSub?.cancel();
+    _indexSub = _player.currentIndexStream.listen((playlistIdx) {
+      if (playlistIdx == null) return;
+      _lastSavedAt = DateTime.now();
+      _persistCheckpoint(_player.position, forcedIndex: playlistIdx);
+    });
+  }
+
+  /// Immediately persists the current playback batch & millisecond position.
+  Future<void> saveCheckpointNow() async {
+    if (_currentBookId == null || _loadedBatches.isEmpty) return;
+    _lastSavedAt = DateTime.now();
+    await _persistCheckpoint(_player.position);
   }
 
   /// Computes the sorted insertion plan when newly completed batches arrive
@@ -197,7 +214,9 @@ class AudioPlayerService {
   }
 
   Future<void> dispose() async {
+    await saveCheckpointNow();
     await _positionSub?.cancel();
+    await _indexSub?.cancel();
     await _player.dispose();
   }
 }

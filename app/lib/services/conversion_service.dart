@@ -118,7 +118,7 @@ class ConversionService {
       status: BookStatus.preparing,
       clearError: true,
     );
-    await _db.upsertBook(currentBook);
+    await _db.updateBookMetadataPreservingCheckpoint(currentBook);
     _emit(currentBook, 'Aprovisionando GPU en Google Colab...');
 
     try {
@@ -260,7 +260,7 @@ pdf_prepare.prepare_pdf_job(
         totalBatches: mergedBatches.length,
         completedBatches: completedCount,
       );
-      await _db.upsertBook(currentBook);
+      await _db.updateBookMetadataPreservingCheckpoint(currentBook);
 
       // 5. Synthesize pending batches one by one (progressive playback after batch 0).
       final docsDir = await _docsDirProvider();
@@ -277,7 +277,7 @@ pdf_prepare.prepare_pdf_job(
         if (batch.isDone) continue;
         if (_cancelRequested) {
           currentBook = currentBook.copyWith(status: BookStatus.paused);
-          await _db.upsertBook(currentBook);
+          await _db.updateBookMetadataPreservingCheckpoint(currentBook);
           _emit(currentBook, 'Conversión pausada por el usuario.');
           return;
         }
@@ -345,7 +345,7 @@ tts_runner.synthesize_batch(
               ? BookStatus.ready
               : BookStatus.converting,
         );
-        await _db.upsertBook(currentBook);
+        await _db.updateBookMetadataPreservingCheckpoint(currentBook);
         _emit(
           currentBook,
           'Lote ${batch.batchIndex + 1}/${mergedBatches.length} descargado y listo offline.',
@@ -354,14 +354,14 @@ tts_runner.synthesize_batch(
       }
 
       currentBook = currentBook.copyWith(status: BookStatus.ready);
-      await _db.upsertBook(currentBook);
+      await _db.updateBookMetadataPreservingCheckpoint(currentBook);
       _emit(currentBook, '¡Audiolibro listo para escuchar offline!');
     } catch (e) {
       currentBook = currentBook.copyWith(
         status: BookStatus.error,
         errorMessage: e.toString(),
       );
-      await _db.upsertBook(currentBook);
+      await _db.updateBookMetadataPreservingCheckpoint(currentBook);
       _emit(
         currentBook,
         'Error en conversión',
@@ -400,7 +400,7 @@ tts_runner.synthesize_batch(
       status: BookStatus.preparing,
       clearError: true,
     );
-    await _db.upsertBook(currentBook);
+    await _db.updateBookMetadataPreservingCheckpoint(currentBook);
     _emit(currentBook, 'Verificando modelo local Kokoro-82M INT8...');
 
     try {
@@ -453,7 +453,7 @@ tts_runner.synthesize_batch(
         completedBatches: completedCount,
         tocEntries: manifest.tocEntries,
       );
-      await _db.upsertBook(currentBook);
+      await _db.updateBookMetadataPreservingCheckpoint(currentBook);
 
       final docsDir = await _docsDirProvider();
       final localAudioDir = Directory(
@@ -490,7 +490,7 @@ tts_runner.synthesize_batch(
 
         if (_cancelRequested) {
           currentBook = currentBook.copyWith(status: BookStatus.paused);
-          await _db.upsertBook(currentBook);
+          await _db.updateBookMetadataPreservingCheckpoint(currentBook);
           _emit(currentBook, 'Conversión local pausada por el usuario.');
           return;
         }
@@ -532,7 +532,7 @@ tts_runner.synthesize_batch(
               ? BookStatus.ready
               : BookStatus.converting,
         );
-        await _db.upsertBook(currentBook);
+        await _db.updateBookMetadataPreservingCheckpoint(currentBook);
         _emit(
           currentBook,
           'Fragmento ${localBatch.batchIndex + 1}/${mergedBatches.length} listo.',
@@ -540,14 +540,14 @@ tts_runner.synthesize_batch(
       }
 
       currentBook = currentBook.copyWith(status: BookStatus.ready);
-      await _db.upsertBook(currentBook);
+      await _db.updateBookMetadataPreservingCheckpoint(currentBook);
       _emit(currentBook, '¡Audiolibro listo para escuchar offline!');
     } catch (e) {
       currentBook = currentBook.copyWith(
         status: BookStatus.error,
         errorMessage: e.toString(),
       );
-      await _db.upsertBook(currentBook);
+      await _db.updateBookMetadataPreservingCheckpoint(currentBook);
       _emit(currentBook, 'Error en conversión local', error: e.toString());
       rethrow;
     } finally {

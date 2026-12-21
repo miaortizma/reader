@@ -259,7 +259,7 @@ class ReaderAppState extends ChangeNotifier {
       await db.upsertBatches(finalBatches);
     }
 
-    await db.upsertBook(
+    await db.updateBookMetadataPreservingCheckpoint(
       latestBook.copyWith(
         language: manifest.language,
         totalBatches: finalBatches.length,

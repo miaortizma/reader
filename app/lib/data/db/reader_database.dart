@@ -97,6 +97,32 @@ class ReaderDatabase implements OwnedRuntimeStore {
     );
   }
 
+  /// Updates book metadata/conversion progress WITHOUT overwriting the user's
+  /// live playback checkpoint (`last_batch_index`, `last_position_ms`).
+  Future<void> updateBookMetadataPreservingCheckpoint(BookRecord book) async {
+    final db = await database;
+    final rowsAffected = await db.update(
+      'books',
+      {
+        'title': book.title,
+        'language': book.language,
+        'tts_engine': book.ttsEngine,
+        'voice': book.voice,
+        'status': book.status.name,
+        'total_batches': book.totalBatches,
+        'completed_batches': book.completedBatches,
+        'error_message': book.errorMessage,
+        'toc_json': TocEntry.encodeList(book.tocEntries),
+        'updated_at': book.updatedAt.toUtc().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [book.id],
+    );
+    if (rowsAffected == 0) {
+      await upsertBook(book);
+    }
+  }
+
   Future<List<BookRecord>> listBooks() async {
     final db = await database;
     final rows = await db.query('books', orderBy: 'updated_at DESC');
