@@ -21,13 +21,26 @@ class AudioPlayerService {
   StreamSubscription<int?>? _indexSub;
   DateTime _lastSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _sessionConfigured = false;
+  Future<void> _opChain = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _opChain = _opChain.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
   AudioPlayer get player => _player;
   String? get currentBookId => _currentBookId;
   List<AudioBatchRecord> get loadedBatches => List.unmodifiable(_loadedBatches);
 
   /// Clears player state when a book's audio is reset or deleted.
-  Future<void> clearIfBook(String bookId) async {
+  Future<void> clearIfBook(String bookId) => _serialized(() async {
     if (_currentBookId != bookId) return;
     await _positionSub?.cancel();
     _positionSub = null;
@@ -39,7 +52,7 @@ class AudioPlayerService {
     } catch (_) {}
     _currentBookId = null;
     _loadedBatches = [];
-  }
+  });
 
   Future<void> _configureAudioSession() async {
     if (_sessionConfigured) return;
@@ -57,27 +70,27 @@ class AudioPlayerService {
 
   /// Loads all currently downloaded batches of [book] into `just_audio` using the
   /// non-deprecated `setAudioSources` API and seeks to the last saved checkpoint.
-  Future<void> loadBook(BookRecord book, List<AudioBatchRecord> batches) async {
+  Future<void> loadBook(BookRecord book, List<AudioBatchRecord> batches) =>
+      _serialized(() async {
     await _configureAudioSession();
     final playable = batches.where((b) => b.isDone).toList();
     if (playable.isEmpty) {
       throw StateError('Este libro aún no tiene lotes de audio descargados.');
     }
 
-    _currentBookId = book.id;
-    _loadedBatches = List<AudioBatchRecord>.of(playable)
+    final sortedPlayable = List<AudioBatchRecord>.of(playable)
       ..sort((a, b) => a.batchIndex.compareTo(b.batchIndex));
 
-    final sources = _loadedBatches
+    final sources = sortedPlayable
         .map((b) => AudioSource.file(b.localAudioPath!, tag: b))
         .toList();
 
-    final savedIdx = _loadedBatches.indexWhere(
+    final savedIdx = sortedPlayable.indexWhere(
       (b) => b.batchIndex == book.lastBatchIndex,
     );
     final safeIndex = savedIdx >= 0
         ? savedIdx
-        : book.lastBatchIndex.clamp(0, _loadedBatches.length - 1);
+        : book.lastBatchIndex.clamp(0, sortedPlayable.length - 1);
     final initialPos = Duration(milliseconds: book.lastPositionMs);
 
     await _player.setAudioSources(
@@ -85,6 +98,9 @@ class AudioPlayerService {
       initialIndex: safeIndex,
       initialPosition: initialPos,
     );
+
+    _currentBookId = book.id;
+    _loadedBatches = sortedPlayable;
 
     await _positionSub?.cancel();
     _positionSub = _player.positionStream.listen((pos) {
@@ -101,7 +117,7 @@ class AudioPlayerService {
       _lastSavedAt = DateTime.now();
       _persistCheckpoint(_player.position, forcedIndex: playlistIdx);
     });
-  }
+  });
 
   /// Immediately persists the current playback batch & millisecond position.
   Future<void> saveCheckpointNow() async {
@@ -135,7 +151,8 @@ class AudioPlayerService {
 
   /// Dynamically inserts newly completed batches at their exact sorted position
   /// in `just_audio` so audio files and `batchIndex` ALWAYS stay 1:1 aligned.
-  Future<void> appendNewBatches(List<AudioBatchRecord> allBatches) async {
+  Future<void> appendNewBatches(List<AudioBatchRecord> allBatches) =>
+      _serialized(() async {
     final playable = allBatches.where((b) => b.isDone).toList()
       ..sort((a, b) => a.batchIndex.compareTo(b.batchIndex));
     if (playable.isEmpty) return;
@@ -152,8 +169,8 @@ class AudioPlayerService {
       final sources = playable
           .map((b) => AudioSource.file(b.localAudioPath!, tag: b))
           .toList();
-      _loadedBatches = playable;
       await _player.setAudioSources(sources, initialIndex: 0);
+      _loadedBatches = playable;
       return;
     }
 
@@ -167,7 +184,7 @@ class AudioPlayerService {
       }
       _loadedBatches.insert(insertAt, batch);
     }
-  }
+  });
 
   Future<void> togglePlayPause() async {
     if (_player.playing) {
@@ -188,11 +205,11 @@ class AudioPlayerService {
     await _persistCheckpoint(clamped);
   }
 
-  Future<void> seekToBatch(int index) async {
+  Future<void> seekToBatch(int index) => _serialized(() async {
     if (index < 0 || index >= _loadedBatches.length) return;
     await _player.seek(Duration.zero, index: index);
     await _persistCheckpoint(Duration.zero, forcedIndex: index);
-  }
+  });
 
   Future<void> setSpeed(double speed) async {
     await _player.setSpeed(speed.clamp(0.75, 2.5));

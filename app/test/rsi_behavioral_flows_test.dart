@@ -1,0 +1,592 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:reader/app_state.dart';
+import 'package:reader/data/db/reader_database.dart';
+import 'package:reader/data/models/book_models.dart';
+import 'package:reader/features/player/player_screen.dart';
+import 'package:reader/services/audio_player_service.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// Realistic fake `AudioPlayer` that models ExoPlayer's async MethodChannel
+/// latency (~25ms) during `setAudioSources` / `insertAudioSource` so race
+/// conditions between concurrent UI updates and `play()` are deterministically
+/// caught in headless `flutter test`.
+class _FakeAudioPlayer implements AudioPlayer {
+  _FakeAudioPlayer({this.asyncDelay = const Duration(milliseconds: 25)});
+
+  final Duration asyncDelay;
+
+  final List<AudioSource> _sources = [];
+  int? _currentIndex;
+  Duration _position = Duration.zero;
+  Duration _duration = const Duration(seconds: 6);
+  bool _playing = false;
+  int playCalls = 0;
+
+  final _posController = StreamController<Duration>.broadcast();
+  final _idxController = StreamController<int?>.broadcast();
+  final _stateController = StreamController<PlayerState>.broadcast();
+
+  void emitPosition(Duration pos) {
+    _position = pos;
+    if (!_posController.isClosed) _posController.add(pos);
+  }
+
+  void advanceToPlaylistIndex(int idx) {
+    _currentIndex = idx;
+    _position = Duration.zero;
+    if (!_idxController.isClosed) _idxController.add(idx);
+    if (!_posController.isClosed) _posController.add(Duration.zero);
+  }
+
+  AudioBatchRecord? get currentBatchTag {
+    final idx = _currentIndex;
+    if (idx == null || idx < 0 || idx >= _sources.length) return null;
+    final src = _sources[idx];
+    if (src is UriAudioSource) {
+      final tag = src.tag;
+      if (tag is AudioBatchRecord) return tag;
+    }
+    return null;
+  }
+
+  @override
+  bool get playing => _playing;
+
+  @override
+  Duration get position => _position;
+
+  @override
+  Duration? get duration => _duration;
+
+  @override
+  int? get currentIndex => _currentIndex;
+
+  @override
+  Stream<Duration> get positionStream => _posController.stream;
+
+  @override
+  Stream<int?> get currentIndexStream => _idxController.stream;
+
+  @override
+  Stream<PlayerState> get playerStateStream => _stateController.stream;
+
+  @override
+  SequenceState get sequenceState => SequenceState(
+    sequence: List<IndexedAudioSource>.from(
+      _sources.whereType<IndexedAudioSource>(),
+    ),
+    currentIndex: _currentIndex,
+    shuffleIndices: List<int>.generate(_sources.length, (i) => i),
+    shuffleModeEnabled: false,
+    loopMode: LoopMode.off,
+  );
+
+  @override
+  Future<Duration?> setAudioSources(
+    List<AudioSource> children, {
+    bool preload = true,
+    int? initialIndex,
+    Duration? initialPosition,
+    ShuffleOrder? shuffleOrder,
+  }) async {
+    await Future<void>.delayed(asyncDelay);
+    _sources
+      ..clear()
+      ..addAll(children);
+    _currentIndex = initialIndex ?? (_sources.isEmpty ? null : 0);
+    _position = initialPosition ?? Duration.zero;
+    // Mirrors ExoPlayer preparing a fresh playlist: resets playing unless play()
+    // is invoked AFTER setAudioSources completes.
+    _playing = false;
+    _duration = const Duration(seconds: 6);
+    if (!_idxController.isClosed) _idxController.add(_currentIndex);
+    if (!_posController.isClosed) _posController.add(_position);
+    if (!_stateController.isClosed) {
+      _stateController.add(PlayerState(_playing, ProcessingState.ready));
+    }
+    return _duration;
+  }
+
+  @override
+  Future<void> addAudioSource(AudioSource audioSource) async {
+    await Future<void>.delayed(asyncDelay);
+    _sources.add(audioSource);
+  }
+
+  @override
+  Future<void> insertAudioSource(int index, AudioSource audioSource) async {
+    await Future<void>.delayed(asyncDelay);
+    _sources.insert(index, audioSource);
+    if (_currentIndex != null && index <= _currentIndex!) {
+      _currentIndex = _currentIndex! + 1;
+      if (!_idxController.isClosed) _idxController.add(_currentIndex);
+    }
+  }
+
+  @override
+  Future<void> clearAudioSources() async {
+    _sources.clear();
+    _currentIndex = null;
+    _playing = false;
+  }
+
+  @override
+  Future<void> seek(Duration? position, {int? index}) async {
+    if (index != null) {
+      _currentIndex = index;
+      if (!_idxController.isClosed) _idxController.add(_currentIndex);
+    }
+    if (position != null) {
+      _position = position;
+      if (!_posController.isClosed) _posController.add(_position);
+    }
+  }
+
+  @override
+  Future<void> play() async {
+    playCalls++;
+    _playing = true;
+    if (!_stateController.isClosed) {
+      _stateController.add(PlayerState(true, ProcessingState.ready));
+    }
+  }
+
+  @override
+  Future<void> pause() async {
+    _playing = false;
+    if (!_stateController.isClosed) {
+      _stateController.add(PlayerState(false, ProcessingState.ready));
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    _playing = false;
+  }
+
+  @override
+  Future<void> setSpeed(double speed) async {}
+
+  @override
+  Future<void> dispose() async {
+    await _posController.close();
+    await _idxController.close();
+    await _stateController.close();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _BehavioralTestAppState extends ReaderAppState {
+  _BehavioralTestAppState({
+    required super.db,
+    required super.playerService,
+    this.onStartConversion,
+  }) {
+    isLoading = false;
+  }
+
+  final Future<void> Function(BookRecord book, int startFromBatchIndex)?
+  onStartConversion;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> startConversion(
+    BookRecord book, {
+    int startFromBatchIndex = 0,
+  }) async {
+    if (onStartConversion != null) {
+      await onStartConversion!(book, startFromBatchIndex);
+    }
+  }
+
+  @override
+  Future<void> refreshActiveOwnedRuntimes() async {}
+}
+
+Future<ReaderDatabase> _openInMemoryDb() async {
+  sqfliteFfiInit();
+  final db = await databaseFactoryFfi.openDatabase(
+    inMemoryDatabasePath,
+    options: OpenDatabaseOptions(
+      version: 3,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE books (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            pdf_local_path TEXT NOT NULL,
+            language TEXT NOT NULL DEFAULT 'auto',
+            tts_engine TEXT NOT NULL DEFAULT 'kokoro_local',
+            voice TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'queued',
+            total_batches INTEGER NOT NULL DEFAULT 0,
+            completed_batches INTEGER NOT NULL DEFAULT 0,
+            last_batch_index INTEGER NOT NULL DEFAULT 0,
+            last_position_ms INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            toc_json TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE audio_batches (
+            book_id TEXT NOT NULL,
+            batch_index INTEGER NOT NULL,
+            chapter_index INTEGER NOT NULL,
+            chapter_title TEXT NOT NULL,
+            local_audio_path TEXT,
+            duration_sec REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending',
+            preview_text TEXT NOT NULL DEFAULT '',
+            chunk_timings_json TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (book_id, batch_index)
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE owned_runtimes (
+            runtime_name TEXT PRIMARY KEY,
+            accelerator TEXT,
+            created_at TEXT NOT NULL
+          )
+        ''');
+      },
+    ),
+  );
+  return ReaderDatabase(database: db);
+}
+
+void main() {
+  group('RSI Behavioral E2E — Real SQLite + AudioPlayerService + PlayerScreen', () {
+    testWidgets(
+      'Flow 1: tapping a pending section auto-plays immediately when synthesized (no race condition)',
+      (tester) async {
+        late _FakeAudioPlayer fakePlayer;
+        late _BehavioralTestAppState appState;
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          fakePlayer = _FakeAudioPlayer(
+            asyncDelay: const Duration(milliseconds: 25),
+          );
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 21);
+
+          final book = BookRecord(
+            id: 'book-autoplay',
+            title: 'Three Body',
+            pdfLocalPath: '/tmp/tb.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.queued,
+            totalBatches: 3,
+            completedBatches: 0,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 0,
+                source: 'headings',
+              ),
+              TocEntry(
+                title: 'Chapter 2: Red Coast',
+                level: 0,
+                pageNumber: 10,
+                startBatchIndex: 1,
+                endBatchIndex: 2,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            const AudioBatchRecord(
+              bookId: 'book-autoplay',
+              batchIndex: 0,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              previewText: 'Opening sentence of chapter one.',
+              status: 'pending',
+            ),
+            const AudioBatchRecord(
+              bookId: 'book-autoplay',
+              batchIndex: 1,
+              chapterIndex: 1,
+              chapterTitle: 'Chapter 2: Red Coast',
+              previewText: 'Ye Wenjie looked up at the antenna.',
+              status: 'pending',
+            ),
+            const AudioBatchRecord(
+              bookId: 'book-autoplay',
+              batchIndex: 2,
+              chapterIndex: 1,
+              chapterTitle: 'Chapter 2: Red Coast',
+              previewText: 'The signal traveled across the void.',
+              status: 'pending',
+            ),
+          ]);
+
+          appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+            onStartConversion: (b, startIdx) async {
+              // Simulate batch completion + the REAL double notifyListeners()
+              // that ReaderAppState fires (progressStream + refreshBooks).
+              await db.markBatchCompleted(
+                bookId: b.id,
+                batchIndex: startIdx,
+                localAudioPath: '/tmp/batch_$startIdx.wav',
+                durationSec: 5.0,
+                chunkTimings: const [
+                  ChunkTiming(
+                    startSec: 0.0,
+                    endSec: 5.0,
+                    text: 'Ye Wenjie looked up at the antenna.',
+                  ),
+                ],
+              );
+              appState.notifyListeners();
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+              appState.notifyListeners();
+            },
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          await tester.pump();
+
+          // Tap pending "Chapter 2: Red Coast" in the interactive TOC.
+          expect(find.text('Chapter 2: Red Coast'), findsOneWidget);
+          await tester.tap(find.text('Chapter 2: Red Coast'));
+          await tester.pump();
+
+          // Wait for async setAudioSources + double notifyListeners to settle.
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          await tester.pump();
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+
+        expect(
+          fakePlayer.playing,
+          isTrue,
+          reason:
+              'Player must auto-start playback without requiring a second tap.',
+        );
+        expect(fakePlayer.currentBatchTag?.batchIndex, 1);
+      },
+    );
+
+    test(
+      'Flow 2: autosave checkpoint survives background conversion and cold reopen (real SQLite)',
+      () async {
+        final db = await _openInMemoryDb();
+        final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+        final playerService = AudioPlayerService(db: db, player: fakePlayer);
+        final now = DateTime.utc(2026, 12, 21);
+
+        final book = BookRecord(
+          id: 'book-autosave',
+          title: 'Autosave Book',
+          pdfLocalPath: '/tmp/as.pdf',
+          language: 'en',
+          ttsEngine: TtsEngineOption.kokoroLocal.id,
+          voice: 'af_heart',
+          status: BookStatus.converting,
+          totalBatches: 10,
+          completedBatches: 8,
+          lastBatchIndex: 0,
+          lastPositionMs: 0,
+          tocEntries: const [
+            TocEntry(
+              title: 'Chapter 1',
+              level: 0,
+              pageNumber: 1,
+              startBatchIndex: 0,
+              endBatchIndex: 9,
+              source: 'headings',
+            ),
+          ],
+          createdAt: now,
+          updatedAt: now,
+        );
+        await db.upsertBook(book);
+        await db.upsertBatches([
+          for (var i = 0; i < 10; i++)
+            AudioBatchRecord(
+              bookId: 'book-autosave',
+              batchIndex: i,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              localAudioPath: i < 8 ? '/tmp/b_$i.wav' : null,
+              durationSec: i < 8 ? 6.0 : 0.0,
+              status: i < 8 ? 'done' : 'pending',
+              previewText: 'Paragraph $i text.',
+            ),
+        ]);
+
+        // Load book and advance playback to batch 5 @ 2350ms.
+        await playerService.loadBook(book, await db.listBatchesForBook(book.id));
+        await playerService.seekToBatch(5);
+        fakePlayer.emitPosition(const Duration(milliseconds: 2350));
+        await playerService.saveCheckpointNow();
+
+        // Simulate background ConversionService updating book progress using
+        // its stale initial BookRecord (which had lastBatchIndex: 0).
+        await db.updateBookMetadataPreservingCheckpoint(
+          book.copyWith(completedBatches: 9, status: BookStatus.converting),
+        );
+
+        final persisted = await db.getBook(book.id);
+        expect(persisted, isNotNull);
+        expect(persisted!.lastBatchIndex, 5);
+        expect(persisted.lastPositionMs, 2350);
+        expect(persisted.completedBatches, 9);
+
+        // Simulate cold restart: fresh AudioPlayerService loads persisted book.
+        final freshFakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+        final freshService = AudioPlayerService(db: db, player: freshFakePlayer);
+        await freshService.loadBook(
+          persisted,
+          await db.listBatchesForBook(book.id),
+        );
+        expect(freshFakePlayer.currentBatchTag?.batchIndex, 5);
+        expect(freshFakePlayer.position.inMilliseconds, 2350);
+
+        await playerService.dispose();
+        await freshService.dispose();
+      },
+    );
+
+    testWidgets(
+      'Flow 3: infinite-scroll auto-follows active batch and yields only to human drag',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 21);
+
+          final book = BookRecord(
+            id: 'book-scroll',
+            title: 'Infinite Scroll Book',
+            pdfLocalPath: '/tmp/sc.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 25,
+            completedBatches: 25,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 24,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 25; i++)
+              AudioBatchRecord(
+                bookId: 'book-scroll',
+                batchIndex: i,
+                chapterIndex: 0,
+                chapterTitle: 'Chapter 1',
+                localAudioPath: '/tmp/sc_$i.wav',
+                durationSec: 5.0,
+                status: 'done',
+                previewText:
+                    'Paragraph number $i with enough text to occupy multiple lines in the large karaoke reader viewport.',
+                chunkTimings: [
+                  ChunkTiming(
+                    startSec: 0,
+                    endSec: 5,
+                    text:
+                        'Paragraph number $i with enough text to occupy multiple lines in the large karaoke reader viewport.',
+                  ),
+                ],
+              ),
+          ]);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          final scrollView = tester.widget<CustomScrollView>(
+            find.byType(CustomScrollView),
+          );
+          final controller = scrollView.controller!;
+          expect(controller.offset, 0.0);
+
+          // Advance playback several paragraphs forward — viewport must auto-scroll!
+          fakePlayer.advanceToPlaylistIndex(1);
+          await tester.pumpAndSettle();
+          fakePlayer.advanceToPlaylistIndex(4);
+          await tester.pumpAndSettle();
+          fakePlayer.advanceToPlaylistIndex(7);
+          await tester.pumpAndSettle();
+
+          expect(
+            controller.offset,
+            greaterThan(50.0),
+            reason:
+                'Infinite-scroll reader must automatically scroll down as active batch advances.',
+          );
+          expect(find.text('Volver al audio'), findsNothing);
+
+          // Now perform a genuine human finger drag — auto-follow should pause
+          // and surface the "Volver al audio" button.
+          await tester.drag(
+            find.byType(CustomScrollView),
+            const Offset(0, 260),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Volver al audio'), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
+  });
+}

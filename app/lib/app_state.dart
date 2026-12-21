@@ -132,9 +132,18 @@ class ReaderAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _disposed = false;
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   Future<void> refreshBooks() async {
+    if (_disposed) return;
     books = await db.listBooks();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> refreshAuth() async {
@@ -336,6 +345,7 @@ class ReaderAppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _progressSub?.cancel();
     conversionService.dispose();
     playerService.dispose();

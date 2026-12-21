@@ -31,6 +31,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   final Set<int> _expandedTocIndices = {};
   int? _pendingAutoPlayBatchIndex;
   int? _viewingBatchIndex;
+  bool _syncInProgress = false;
+  bool _syncPending = false;
 
   // Bidirectional infinite-scroll state for the continuous karaoke reader.
   final ScrollController _readerScrollController = ScrollController();
@@ -109,47 +111,62 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _onAppStateUpdate() async {
     if (!mounted) return;
-    final batches = await widget.appState.db.listBatchesForBook(widget.book.id);
-    final latestBook = await widget.appState.db.getBook(widget.book.id);
-    if (!mounted) return;
-
-    final hasPlayable = batches.any((b) => b.isDone);
-    if (hasPlayable) {
-      if (widget.appState.playerService.currentBookId != widget.book.id) {
-        try {
-          await widget.appState.playerService.loadBook(
-            latestBook ?? widget.book,
-            batches,
-          );
-        } catch (_) {}
-      } else {
-        try {
-          await widget.appState.playerService.appendNewBatches(batches);
-        } catch (_) {}
-      }
+    if (_syncInProgress) {
+      _syncPending = true;
+      return;
     }
+    _syncInProgress = true;
+    try {
+      do {
+        _syncPending = false;
+        if (!mounted) return;
+        final batches = await widget.appState.db.listBatchesForBook(
+          widget.book.id,
+        );
+        final latestBook = await widget.appState.db.getBook(widget.book.id);
+        if (!mounted) return;
 
-    if (_pendingAutoPlayBatchIndex != null) {
-      final targetIdx = _pendingAutoPlayBatchIndex!;
-      final playableIdx = widget.appState.playerService.loadedBatches
-          .indexWhere((b) => b.batchIndex == targetIdx);
-      if (playableIdx >= 0) {
-        _pendingAutoPlayBatchIndex = null;
-        await widget.appState.playerService.seekToBatch(playableIdx);
-        widget.appState.playerService.player.play();
+        final hasPlayable = batches.any((b) => b.isDone);
+        if (hasPlayable) {
+          if (widget.appState.playerService.currentBookId != widget.book.id) {
+            try {
+              await widget.appState.playerService.loadBook(
+                latestBook ?? widget.book,
+                batches,
+              );
+            } catch (_) {}
+          } else {
+            try {
+              await widget.appState.playerService.appendNewBatches(batches);
+            } catch (_) {}
+          }
+        }
+
+        if (_pendingAutoPlayBatchIndex != null) {
+          final targetIdx = _pendingAutoPlayBatchIndex!;
+          final playableIdx = widget.appState.playerService.loadedBatches
+              .indexWhere((b) => b.batchIndex == targetIdx);
+          if (playableIdx >= 0) {
+            _pendingAutoPlayBatchIndex = null;
+            await widget.appState.playerService.seekToBatch(playableIdx);
+            await widget.appState.playerService.player.play();
+            if (mounted) {
+              setState(() => _showSectionsView = false);
+            }
+          }
+        }
+
         if (mounted) {
-          setState(() => _showSectionsView = false);
+          setState(() {
+            _batches = batches;
+            if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
+              _tocEntries = latestBook.tocEntries;
+            }
+          });
         }
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _batches = batches;
-        if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
-          _tocEntries = latestBook.tocEntries;
-        }
-      });
+      } while (_syncPending && mounted);
+    } finally {
+      _syncInProgress = false;
     }
   }
 
@@ -800,21 +817,19 @@ class _PlayerScreenState extends State<PlayerScreen>
 
         return Column(
           children: [
-            GestureDetector(
-              onDoubleTap: firstBatch == null
-                  ? null
-                  : () => _jumpOrGenerateBatch(firstBatch),
-              child: Container(
-                margin: EdgeInsets.fromLTRB(12 + indent, 3, 12, 3),
-                decoration: BoxDecoration(
-                  color: isPlayingHere
-                      ? colorScheme.primaryContainer.withAlpha(110)
-                      : colorScheme.surfaceContainerLow,
+            Padding(
+              padding: EdgeInsets.fromLTRB(12 + indent, 3, 12, 3),
+              child: Material(
+                color: isPlayingHere
+                    ? colorScheme.primaryContainer.withAlpha(110)
+                    : colorScheme.surfaceContainerLow,
+                shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
-                  border: isPlayingHere
-                      ? Border.all(color: colorScheme.primary, width: 1.2)
-                      : null,
+                  side: isPlayingHere
+                      ? BorderSide(color: colorScheme.primary, width: 1.2)
+                      : BorderSide.none,
                 ),
+                clipBehavior: Clip.antiAlias,
                 child: ListTile(
                   contentPadding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
                   leading: Icon(
