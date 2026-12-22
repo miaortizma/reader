@@ -380,9 +380,12 @@ void main() {
           await tester.tap(find.text('Chapter 2: Red Coast'));
           await tester.pump();
 
-          // Wait for async setAudioSources + double notifyListeners to settle.
-          await Future<void>.delayed(const Duration(milliseconds: 120));
-          await tester.pump();
+          // Wait for async setAudioSources + double notifyListeners to settle
+          // (bounded poll avoids flakiness under parallel test CPU load).
+          for (var i = 0; i < 40 && !fakePlayer.playing; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await tester.pump();
+          }
 
           await tester.pumpWidget(const SizedBox.shrink());
           await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -662,6 +665,103 @@ void main() {
           expect(find.byType(AppBar), findsNothing);
           expect(find.byType(CustomScrollView), findsOneWidget);
           expect(find.byIcon(Icons.text_fields), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 5: Contenido and Fragmentos anchor directly on current playback progress and re-anchor Lector on return',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 22);
+
+          final tocEntries = [
+            for (var i = 0; i < 25; i++)
+              TocEntry(
+                title: 'Chapter ${i + 1}',
+                level: 0,
+                pageNumber: i + 1,
+                startBatchIndex: i,
+                endBatchIndex: i,
+                source: 'headings',
+              ),
+          ];
+
+          final book = BookRecord(
+            id: 'book-toc-anchor',
+            title: 'Long Novel',
+            pdfLocalPath: '/tmp/long.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 25,
+            completedBatches: 25,
+            lastBatchIndex: 18,
+            lastPositionMs: 1200,
+            tocEntries: tocEntries,
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 25; i++)
+              AudioBatchRecord(
+                bookId: 'book-toc-anchor',
+                batchIndex: i,
+                chapterIndex: i,
+                chapterTitle: 'Chapter ${i + 1}',
+                localAudioPath: '/tmp/long_$i.wav',
+                durationSec: 5.0,
+                status: 'done',
+                previewText: 'Paragraph text for chapter ${i + 1}.',
+              ),
+          ]);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          // Switch to Índice (Contenido) — Chapter 19 (batchIndex 18) must be
+          // anchored immediately in view rather than starting at Chapter 1.
+          await tester.tap(find.text('Índice'));
+          await tester.pumpAndSettle();
+
+          expect(find.text('Chapter 19'), findsOneWidget);
+          expect(find.text('Chapter 1'), findsNothing);
+
+          // Switch to Fragmentos — fragment 19 must also be anchored in view.
+          await tester.tap(find.text('Fragmentos (25)'));
+          await tester.pumpAndSettle();
+
+          expect(find.text('19. Chapter 19'), findsOneWidget);
+
+          // Return to Lector — should re-anchor cleanly on batch 18.
+          await tester.tap(find.text('Lector'));
+          await tester.pumpAndSettle();
+
+          expect(find.text('Paragraph text for chapter 19.'), findsOneWidget);
 
           await tester.pumpWidget(const SizedBox.shrink());
           await Future<void>.delayed(const Duration(milliseconds: 20));

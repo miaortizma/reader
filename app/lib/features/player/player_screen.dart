@@ -88,9 +88,16 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _syncInProgress = false;
   bool _syncPending = false;
 
-  // Bidirectional infinite-scroll state for the continuous karaoke reader.
+  // Bidirectional infinite-scroll state for the continuous karaoke reader
+  // and the Contenido / Fragmentos index views.
   final ScrollController _readerScrollController = ScrollController();
+  final ScrollController _tocScrollController = ScrollController();
+  final ScrollController _flatScrollController = ScrollController();
   Key _centerKey = UniqueKey();
+  Key _tocCenterKey = UniqueKey();
+  Key _flatCenterKey = UniqueKey();
+  int _readerAnchorNonce = 0;
+  int _tocAnchorNonce = 0;
   int _anchorListIndex = 0;
   bool _autoFollow = true;
   bool _isProgrammaticScroll = false;
@@ -126,6 +133,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     widget.appState.refreshBooks();
     widget.appState.removeListener(_onAppStateUpdate);
     _readerScrollController.dispose();
+    _tocScrollController.dispose();
+    _flatScrollController.dispose();
     super.dispose();
   }
 
@@ -253,16 +262,56 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  int _resolveActiveBatchIndex(AudioPlayer player, int? streamIdx) {
+    if (_pendingAutoPlayBatchIndex != null) {
+      final target = _batchByIndex(_pendingAutoPlayBatchIndex!);
+      if (target != null && !target.isDone) {
+        return target.batchIndex;
+      }
+    }
+    final tagged = player.sequenceState.currentSource?.tag;
+    if (tagged is AudioBatchRecord) {
+      return tagged.batchIndex;
+    }
+    final playable = widget.appState.playerService.loadedBatches;
+    final idx = streamIdx ?? player.currentIndex ?? -1;
+    if (idx >= 0 && idx < playable.length) {
+      return playable[idx].batchIndex;
+    }
+    if (_viewingBatchIndex != null) {
+      return _viewingBatchIndex!;
+    }
+    return -1;
+  }
+
+  void _setSectionsView(bool show) {
+    final activeIdx = _resolveActiveBatchIndex(
+      widget.appState.playerService.player,
+      null,
+    );
+    setState(() {
+      if (show) {
+        _tocAnchorNonce++;
+        _tocCenterKey = UniqueKey();
+        _flatCenterKey = UniqueKey();
+        _showSectionsView = true;
+      } else {
+        if (activeIdx >= 0) {
+          _recenterReaderOnBatch(activeIdx);
+        }
+        _showSectionsView = false;
+      }
+    });
+  }
+
   void _recenterReaderOnBatch(int batchIndex) {
     final listIdx = _batches.indexWhere((b) => b.batchIndex == batchIndex);
     if (listIdx < 0) return;
     _anchorListIndex = listIdx;
     _centerKey = UniqueKey();
+    _readerAnchorNonce++;
     _autoFollow = true;
     _lastAutoScrolledBatchIndex = batchIndex;
-    if (_readerScrollController.hasClients) {
-      _readerScrollController.jumpTo(0);
-    }
   }
 
   void _scrollToActiveIfNeeded(int activeBatchIndex) {
@@ -332,7 +381,10 @@ class _PlayerScreenState extends State<PlayerScreen>
             await widget.appState.playerService.seekToBatch(playableIdx);
             await widget.appState.playerService.player.play();
             if (mounted) {
-              setState(() => _showSectionsView = false);
+              setState(() {
+                _recenterReaderOnBatch(targetIdx);
+                _showSectionsView = false;
+              });
             }
           }
         }
@@ -608,8 +660,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   icon: const Icon(Icons.text_fields),
                 ),
                 TextButton.icon(
-                  onPressed: () =>
-                      setState(() => _showSectionsView = !_showSectionsView),
+                  onPressed: () => _setSectionsView(!_showSectionsView),
                   icon: Icon(
                     _showSectionsView
                         ? Icons.auto_stories_outlined
@@ -657,7 +708,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   iconSize: 20,
                   visualDensity: VisualDensity.compact,
                   tooltip: 'Índice',
-                  onPressed: () => setState(() => _showSectionsView = true),
+                  onPressed: () => _setSectionsView(true),
                   icon: const Icon(Icons.toc),
                 ),
               ],
@@ -910,6 +961,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 return false;
               },
               child: CustomScrollView(
+                key: ValueKey('reader_scroll_$_readerAnchorNonce'),
                 controller: _readerScrollController,
                 center: _centerKey,
                 slivers: [
@@ -1125,96 +1177,115 @@ class _PlayerScreenState extends State<PlayerScreen>
     final hasToc = _tocEntries.isNotEmpty;
     final useToc = hasToc && !_showAllBatches;
     final query = _searchQuery.trim().toLowerCase();
-
     final player = widget.appState.playerService.player;
-    final playable = widget.appState.playerService.loadedBatches;
-    final currentLoadedIdx = player.currentIndex ?? -1;
-    final activeBatchIndex =
-        (currentLoadedIdx >= 0 && currentLoadedIdx < playable.length)
-            ? playable[currentLoadedIdx].batchIndex
-            : -1;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: TextField(
-            controller: _searchController,
-            decoration: InputDecoration(
-              hintText: 'Buscar capítulo o sección...',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _searchQuery.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: () {
-                        _searchController.clear();
-                        setState(() => _searchQuery = '');
-                      },
-                    )
-                  : null,
-              isDense: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 10,
-              ),
-            ),
-            onChanged: (v) => setState(() => _searchQuery = v),
-          ),
-        ),
-        if (hasToc)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SegmentedButton<bool>(
-                    segments: [
-                      ButtonSegment<bool>(
-                        value: false,
-                        icon: const Icon(Icons.menu_book_outlined, size: 16),
-                        label: Text('Contenido (${_tocEntries.length})'),
-                      ),
-                      ButtonSegment<bool>(
-                        value: true,
-                        icon: const Icon(Icons.view_list_outlined, size: 16),
-                        label: Text('Fragmentos (${_batches.length})'),
-                      ),
-                    ],
-                    selected: {_showAllBatches},
-                    onSelectionChanged: (sel) =>
-                        setState(() => _showAllBatches = sel.first),
+    return StreamBuilder<int?>(
+      stream: player.currentIndexStream,
+      builder: (context, idxSnap) {
+        final activeBatchIndex = _resolveActiveBatchIndex(player, idxSnap.data);
+
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              child: TextField(
+                controller: _searchController,
+                decoration: InputDecoration(
+                  hintText: 'Buscar capítulo o sección...',
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        )
+                      : null,
+                  isDense: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
                   ),
                 ),
-              ],
+                onChanged: (v) => setState(() => _searchQuery = v),
+              ),
             ),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-          child: Row(
-            children: [
-              Icon(Icons.auto_awesome_outlined, size: 15, color: colorScheme.primary),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  useToc
-                      ? '${_tocSourceLabel(_tocEntries)} • Toca cualquier capítulo para abrir el lector.'
-                      : 'Toca cualquier fragmento para abrir el lector y reproducir en vivo.',
-                  style: Theme.of(context).textTheme.bodySmall,
+            if (hasToc)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: SegmentedButton<bool>(
+                        segments: [
+                          ButtonSegment<bool>(
+                            value: false,
+                            icon: const Icon(Icons.menu_book_outlined, size: 16),
+                            label: Text('Contenido (${_tocEntries.length})'),
+                          ),
+                          ButtonSegment<bool>(
+                            value: true,
+                            icon: const Icon(Icons.view_list_outlined, size: 16),
+                            label: Text('Fragmentos (${_batches.length})'),
+                          ),
+                        ],
+                        selected: {_showAllBatches},
+                        onSelectionChanged: (sel) => setState(() {
+                          _showAllBatches = sel.first;
+                          _tocAnchorNonce++;
+                          _tocCenterKey = UniqueKey();
+                          _flatCenterKey = UniqueKey();
+                        }),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        Expanded(
-          child: useToc
-              ? _buildHierarchicalTocList(context, query, activeBatchIndex)
-              : _buildFlatBatchesList(context, query, activeBatchIndex),
-        ),
-      ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 12, 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.auto_awesome_outlined,
+                    size: 15,
+                    color: colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      useToc
+                          ? '${_tocSourceLabel(_tocEntries)} • Toca cualquier capítulo para abrir el lector.'
+                          : 'Toca cualquier fragmento para abrir el lector y reproducir en vivo.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  if (activeBatchIndex >= 0 && query.isEmpty)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Ir al progreso actual',
+                      icon: const Icon(Icons.my_location, size: 18),
+                      onPressed: () => setState(() {
+                        _tocAnchorNonce++;
+                        _tocCenterKey = UniqueKey();
+                        _flatCenterKey = UniqueKey();
+                      }),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: useToc
+                  ? _buildHierarchicalTocList(context, query, activeBatchIndex)
+                  : _buildFlatBatchesList(context, query, activeBatchIndex),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -1237,159 +1308,192 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
     }
 
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      itemCount: indexedEntries.length,
-      itemBuilder: (context, idx) {
-        final (tocIdx, entry) = indexedEntries[idx];
-        final chapterBatches = _batches
-            .where(
-              (b) =>
-                  b.batchIndex >= entry.startBatchIndex &&
-                  b.batchIndex <= entry.endBatchIndex,
-            )
-            .toList();
-        final doneCount = chapterBatches.where((b) => b.isDone).length;
-        final totalCount = chapterBatches.length;
-        final firstBatch =
-            _batchByIndex(entry.startBatchIndex) ??
-            (chapterBatches.isNotEmpty ? chapterBatches.first : null);
-        final isPlayingHere = activeBatchIndex >= entry.startBatchIndex &&
-            activeBatchIndex <= entry.endBatchIndex;
-        final isExpanded = _expandedTocIndices.contains(tocIdx);
-        final indent = (entry.level.clamp(0, 2)) * 16.0;
+    Widget buildTocItem(int idx) {
+      final (tocIdx, entry) = indexedEntries[idx];
+      final chapterBatches = _batches
+          .where(
+            (b) =>
+                b.batchIndex >= entry.startBatchIndex &&
+                b.batchIndex <= entry.endBatchIndex,
+          )
+          .toList();
+      final doneCount = chapterBatches.where((b) => b.isDone).length;
+      final totalCount = chapterBatches.length;
+      final firstBatch =
+          _batchByIndex(entry.startBatchIndex) ??
+          (chapterBatches.isNotEmpty ? chapterBatches.first : null);
+      final isPlayingHere =
+          activeBatchIndex >= entry.startBatchIndex &&
+          activeBatchIndex <= entry.endBatchIndex;
+      final isExpanded = _expandedTocIndices.contains(tocIdx);
+      final indent = (entry.level.clamp(0, 2)) * 16.0;
 
-        return Column(
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(12 + indent, 3, 12, 3),
-              child: Material(
-                color: isPlayingHere
-                    ? colorScheme.primaryContainer.withAlpha(110)
-                    : colorScheme.surfaceContainerLow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: isPlayingHere
-                      ? BorderSide(color: colorScheme.primary, width: 1.2)
-                      : BorderSide.none,
+      return Column(
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(12 + indent, 3, 12, 3),
+            child: Material(
+              color: isPlayingHere
+                  ? colorScheme.primaryContainer.withAlpha(110)
+                  : colorScheme.surfaceContainerLow,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: isPlayingHere
+                    ? BorderSide(color: colorScheme.primary, width: 1.2)
+                    : BorderSide.none,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                contentPadding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+                leading: Icon(
+                  isPlayingHere
+                      ? Icons.graphic_eq
+                      : (doneCount > 0 && doneCount == totalCount)
+                      ? Icons.check_circle
+                      : Icons.article_outlined,
+                  color: isPlayingHere || doneCount > 0
+                      ? colorScheme.primary
+                      : colorScheme.onSurfaceVariant,
                 ),
-                clipBehavior: Clip.antiAlias,
+                title: Text(
+                  entry.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: entry.level == 0
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    fontSize: entry.level == 0 ? 15 : 14,
+                  ),
+                ),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Pág. ${entry.pageNumber} • '
+                        '${doneCount > 0 ? '$doneCount/$totalCount listos' : '$totalCount ${totalCount == 1 ? 'fragmento' : 'fragmentos'}'}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      if (doneCount > 0 && doneCount < totalCount) ...[
+                        const SizedBox(height: 4),
+                        LinearProgressIndicator(
+                          value: doneCount / totalCount,
+                          minHeight: 3,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                trailing: chapterBatches.length > 1
+                    ? IconButton(
+                        tooltip: isExpanded
+                            ? 'Ocultar fragmentos'
+                            : 'Ver fragmentos',
+                        icon: Icon(
+                          isExpanded ? Icons.expand_less : Icons.expand_more,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            if (isExpanded) {
+                              _expandedTocIndices.remove(tocIdx);
+                            } else {
+                              _expandedTocIndices.add(tocIdx);
+                            }
+                          });
+                        },
+                      )
+                    : null,
+                onTap: firstBatch == null
+                    ? null
+                    : () => _jumpOrGenerateBatch(firstBatch),
+              ),
+            ),
+          ),
+          if (isExpanded)
+            ...chapterBatches.map(
+              (batch) => Padding(
+                padding: EdgeInsets.fromLTRB(28 + indent, 0, 12, 2),
                 child: ListTile(
-                  contentPadding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+                  dense: true,
                   leading: Icon(
-                    isPlayingHere
+                    batch.batchIndex == activeBatchIndex
                         ? Icons.graphic_eq
-                        : (doneCount > 0 && doneCount == totalCount)
-                        ? Icons.check_circle
-                        : Icons.article_outlined,
-                    color: isPlayingHere || doneCount > 0
+                        : batch.isDone
+                        ? Icons.audiotrack
+                        : Icons.bolt_outlined,
+                    size: 18,
+                    color: batch.isDone || batch.batchIndex == activeBatchIndex
                         ? colorScheme.primary
-                        : colorScheme.onSurfaceVariant,
+                        : null,
                   ),
                   title: Text(
-                    entry.title,
+                    'Lote ${batch.batchIndex + 1}',
+                    style: const TextStyle(fontWeight: FontWeight.w500),
+                  ),
+                  subtitle: Text(
+                    batch.fullText.isNotEmpty
+                        ? batch.fullText
+                        : 'Fragmento ${batch.batchIndex + 1}',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontWeight: entry.level == 0
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                      fontSize: entry.level == 0 ? 15 : 14,
-                    ),
                   ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Pág. ${entry.pageNumber} • '
-                          '${doneCount > 0 ? '$doneCount/$totalCount listos' : '$totalCount ${totalCount == 1 ? 'fragmento' : 'fragmentos'}'}',
-                          style: Theme.of(context).textTheme.bodySmall,
+                  trailing: batch.isDone
+                      ? Text('${batch.durationSec.round()}s')
+                      : Icon(
+                          Icons.play_arrow_rounded,
+                          size: 20,
+                          color: colorScheme.primary,
                         ),
-                        if (doneCount > 0 && doneCount < totalCount) ...[
-                          const SizedBox(height: 4),
-                          LinearProgressIndicator(
-                            value: doneCount / totalCount,
-                            minHeight: 3,
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  trailing: chapterBatches.length > 1
-                      ? IconButton(
-                          tooltip: isExpanded
-                              ? 'Ocultar fragmentos'
-                              : 'Ver fragmentos',
-                          icon: Icon(
-                            isExpanded
-                                ? Icons.expand_less
-                                : Icons.expand_more,
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              if (isExpanded) {
-                                _expandedTocIndices.remove(tocIdx);
-                              } else {
-                                _expandedTocIndices.add(tocIdx);
-                              }
-                            });
-                          },
-                        )
-                      : null,
-                  onTap: firstBatch == null
-                      ? null
-                      : () => _jumpOrGenerateBatch(firstBatch),
+                  onTap: () => _jumpOrGenerateBatch(batch),
                 ),
               ),
             ),
-            if (isExpanded)
-              ...chapterBatches.map(
-                (batch) => Padding(
-                  padding: EdgeInsets.fromLTRB(28 + indent, 0, 12, 2),
-                  child: GestureDetector(
-                    onDoubleTap: () => _jumpOrGenerateBatch(batch),
-                    child: ListTile(
-                      dense: true,
-                      leading: Icon(
-                        batch.batchIndex == activeBatchIndex
-                            ? Icons.graphic_eq
-                            : batch.isDone
-                            ? Icons.audiotrack
-                            : Icons.bolt_outlined,
-                        size: 18,
-                        color: batch.isDone || batch.batchIndex == activeBatchIndex
-                            ? colorScheme.primary
-                            : null,
-                      ),
-                      title: Text(
-                        'Lote ${batch.batchIndex + 1}',
-                        style: const TextStyle(fontWeight: FontWeight.w500),
-                      ),
-                      subtitle: Text(
-                        batch.fullText.isNotEmpty
-                            ? batch.fullText
-                            : 'Fragmento ${batch.batchIndex + 1}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: batch.isDone
-                          ? Text('${batch.durationSec.round()}s')
-                          : Icon(
-                              Icons.play_arrow_rounded,
-                              size: 20,
-                              color: colorScheme.primary,
-                            ),
-                      onTap: () => _jumpOrGenerateBatch(batch),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
+        ],
+      );
+    }
+
+    var anchorIdx = -1;
+    if (query.isEmpty && activeBatchIndex >= 0) {
+      for (var i = 0; i < indexedEntries.length; i++) {
+        final entry = indexedEntries[i].$2;
+        if (activeBatchIndex >= entry.startBatchIndex &&
+            activeBatchIndex <= entry.endBatchIndex) {
+          anchorIdx = i;
+        }
+      }
+    }
+
+    if (anchorIdx < 0) {
+      return ListView.builder(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        itemCount: indexedEntries.length,
+        itemBuilder: (context, idx) => buildTocItem(idx),
+      );
+    }
+
+    final beforeCount = anchorIdx;
+    final afterCount = indexedEntries.length - anchorIdx;
+
+    return CustomScrollView(
+      key: ValueKey('toc_scroll_$_tocAnchorNonce'),
+      controller: _tocScrollController,
+      center: _tocCenterKey,
+      slivers: [
+        if (beforeCount > 0)
+          SliverList.builder(
+            itemCount: beforeCount,
+            itemBuilder: (context, i) => buildTocItem(anchorIdx - 1 - i),
+          ),
+        SliverList.builder(
+          key: _tocCenterKey,
+          itemCount: afterCount,
+          itemBuilder: (context, i) => buildTocItem(anchorIdx + i),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 80)),
+      ],
     );
   }
 
@@ -1408,48 +1512,75 @@ class _PlayerScreenState extends State<PlayerScreen>
       return const Center(child: Text('No se encontraron lotes.'));
     }
 
-    return ListView.builder(
-      itemCount: filtered.length,
-      itemBuilder: (context, idx) {
-        final batch = filtered[idx];
-        final isActive = batch.batchIndex == activeBatchIndex;
-        return GestureDetector(
-          onDoubleTap: () => _jumpOrGenerateBatch(batch),
-          child: ListTile(
-            selected: isActive,
-            leading: Icon(
-              isActive
-                  ? Icons.graphic_eq
-                  : batch.isDone
-                  ? Icons.audiotrack
-                  : Icons.bolt_outlined,
-              color: batch.isDone || isActive
-                  ? Theme.of(context).colorScheme.primary
-                  : null,
-            ),
-            title: Text(
-              '${batch.batchIndex + 1}. ${batch.chapterTitle}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              batch.fullText.isNotEmpty
-                  ? batch.fullText
-                  : 'Lote ${batch.batchIndex + 1}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: batch.isDone
-                ? Text('${batch.durationSec.round()}s')
-                : Icon(
-                    Icons.play_arrow_rounded,
-                    size: 20,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-            onTap: () => _jumpOrGenerateBatch(batch),
+    Widget buildBatchItem(int idx) {
+      final batch = filtered[idx];
+      final isActive = batch.batchIndex == activeBatchIndex;
+      return ListTile(
+        selected: isActive,
+        leading: Icon(
+          isActive
+              ? Icons.graphic_eq
+              : batch.isDone
+              ? Icons.audiotrack
+              : Icons.bolt_outlined,
+          color: batch.isDone || isActive
+              ? Theme.of(context).colorScheme.primary
+              : null,
+        ),
+        title: Text(
+          '${batch.batchIndex + 1}. ${batch.chapterTitle}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(
+          batch.fullText.isNotEmpty
+              ? batch.fullText
+              : 'Lote ${batch.batchIndex + 1}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: batch.isDone
+            ? Text('${batch.durationSec.round()}s')
+            : Icon(
+                Icons.play_arrow_rounded,
+                size: 20,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+        onTap: () => _jumpOrGenerateBatch(batch),
+      );
+    }
+
+    final anchorIdx = (query.isEmpty && activeBatchIndex >= 0)
+        ? filtered.indexWhere((b) => b.batchIndex == activeBatchIndex)
+        : -1;
+
+    if (anchorIdx < 0) {
+      return ListView.builder(
+        itemCount: filtered.length,
+        itemBuilder: (context, idx) => buildBatchItem(idx),
+      );
+    }
+
+    final beforeCount = anchorIdx;
+    final afterCount = filtered.length - anchorIdx;
+
+    return CustomScrollView(
+      key: ValueKey('flat_scroll_$_tocAnchorNonce'),
+      controller: _flatScrollController,
+      center: _flatCenterKey,
+      slivers: [
+        if (beforeCount > 0)
+          SliverList.builder(
+            itemCount: beforeCount,
+            itemBuilder: (context, i) => buildBatchItem(anchorIdx - 1 - i),
           ),
-        );
-      },
+        SliverList.builder(
+          key: _flatCenterKey,
+          itemCount: afterCount,
+          itemBuilder: (context, i) => buildBatchItem(anchorIdx + i),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 80)),
+      ],
     );
   }
 
@@ -1552,8 +1683,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                   IconButton(
                     tooltip: _showSectionsView ? 'Volver al lector' : 'Índice',
-                    onPressed: () =>
-                        setState(() => _showSectionsView = !_showSectionsView),
+                    onPressed: () => _setSectionsView(!_showSectionsView),
                     icon: Icon(
                       _showSectionsView
                           ? Icons.auto_stories_outlined
