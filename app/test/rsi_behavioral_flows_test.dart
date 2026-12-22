@@ -769,5 +769,120 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 6: karaoke auto-scroll works forward, backward into reverse sliver, and on in-reader paragraph tap',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 22);
+
+          final book = BookRecord(
+            id: 'book-bidir-scroll',
+            title: 'Bidirectional Scroll Book',
+            pdfLocalPath: '/tmp/bidir.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 30,
+            completedBatches: 30,
+            lastBatchIndex: 15,
+            lastPositionMs: 0,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 29,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 30; i++)
+              AudioBatchRecord(
+                bookId: 'book-bidir-scroll',
+                batchIndex: i,
+                chapterIndex: 0,
+                chapterTitle: 'Chapter 1',
+                localAudioPath: '/tmp/bidir_$i.wav',
+                durationSec: 5.0,
+                status: 'done',
+                previewText:
+                    'Bidirectional paragraph $i with enough text to occupy multiple lines in the reader viewport.',
+                chunkTimings: [
+                  ChunkTiming(
+                    startSec: 0,
+                    endSec: 5,
+                    text:
+                        'Bidirectional paragraph $i with enough text to occupy multiple lines in the reader viewport.',
+                  ),
+                ],
+              ),
+          ]);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          final scrollView = tester.widget<CustomScrollView>(
+            find.byType(CustomScrollView),
+          );
+          final controller = scrollView.controller!;
+
+          // 1. Advance forward (15 -> 18): offset must increase.
+          fakePlayer.advanceToPlaylistIndex(18);
+          await tester.pumpAndSettle();
+          final forwardOffset = controller.offset;
+          expect(forwardOffset, greaterThan(100.0));
+
+          // 2. Step backward into the reverse sliver (18 -> 12): either
+          // smoothly scrolls backward or cleanly recenters on batch 12.
+          fakePlayer.advanceToPlaylistIndex(12);
+          await tester.pumpAndSettle();
+          expect(controller.offset, lessThan(forwardOffset));
+          expect(
+            find.textContaining(
+              'Bidirectional paragraph 12',
+              findRichText: true,
+            ),
+            findsOneWidget,
+          );
+
+          // 3. Tap a visible paragraph below (13) directly in the reader:
+          // viewport must scroll down to center paragraph 13.
+          final beforeTapOffset = controller.offset;
+          await tester.tap(find.textContaining('Bidirectional paragraph 13'));
+          await tester.pumpAndSettle();
+          expect(controller.offset, greaterThan(beforeTapOffset + 50.0));
+          expect(find.text('Volver al audio'), findsNothing);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
   });
 }

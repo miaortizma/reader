@@ -93,6 +93,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   final ScrollController _readerScrollController = ScrollController();
   final ScrollController _tocScrollController = ScrollController();
   final ScrollController _flatScrollController = ScrollController();
+  final GlobalKey _readerViewportKey = GlobalKey();
   Key _centerKey = UniqueKey();
   Key _tocCenterKey = UniqueKey();
   Key _flatCenterKey = UniqueKey();
@@ -100,9 +101,13 @@ class _PlayerScreenState extends State<PlayerScreen>
   int _tocAnchorNonce = 0;
   int _anchorListIndex = 0;
   bool _autoFollow = true;
-  bool _isProgrammaticScroll = false;
+  int _programmaticScrollDepth = 0;
+  double _humanDragAccumulator = 0.0;
   int? _lastAutoScrolledBatchIndex;
+  int? _lastAutoScrolledChunkKey;
+  Orientation? _lastOrientation;
   final Map<int, GlobalKey> _batchKeys = {};
+  final Map<int, GlobalKey> _activeChunkKeys = {};
 
   static const _speeds = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -121,6 +126,18 @@ class _PlayerScreenState extends State<PlayerScreen>
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       widget.appState.playerService.saveCheckpointNow();
+    } else if (state == AppLifecycleState.resumed && mounted && _autoFollow) {
+      // Screen woke from sleep while audio may have advanced in background:
+      // force re-syncing the reader viewport onto the current active batch.
+      final activeIdx = _resolveActiveBatchIndex(
+        widget.appState.playerService.player,
+        null,
+      );
+      if (activeIdx >= 0) {
+        _lastAutoScrolledBatchIndex = null;
+        _lastAutoScrolledChunkKey = null;
+        _scrollToActiveIfNeeded(activeIdx);
+      }
     }
   }
 
@@ -193,7 +210,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                     max: 28,
                     divisions: 12,
                     onChanged: (v) {
-                      setState(() => _fontSize = v);
+                      setState(() {
+                        _fontSize = v;
+                        _lastAutoScrolledBatchIndex = null;
+                      });
                       setSheetState(() {});
                     },
                   ),
@@ -207,7 +227,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ],
                     selected: {_useSerif},
                     onSelectionChanged: (sel) {
-                      setState(() => _useSerif = sel.first);
+                      setState(() {
+                        _useSerif = sel.first;
+                        _lastAutoScrolledBatchIndex = null;
+                      });
                       setSheetState(() {});
                     },
                   ),
@@ -312,31 +335,108 @@ class _PlayerScreenState extends State<PlayerScreen>
     _readerAnchorNonce++;
     _autoFollow = true;
     _lastAutoScrolledBatchIndex = batchIndex;
+    _lastAutoScrolledChunkKey = null;
+  }
+
+  /// Scrolls the reader viewport so the widget identified by [targetKey]
+  /// sits comfortably at [targetAlignment] (fraction of viewport height).
+  /// Uses RenderBox viewport coordinates rather than `Scrollable.ensureVisible`
+  /// so it works identically across BOTH the forward and reverse slivers of a
+  /// centered `CustomScrollView`.
+  Future<bool> _animateKeyToViewportAlignment(
+    GlobalKey? targetKey, {
+    double targetAlignment = 0.22,
+    bool onlyIfOutsideBand = false,
+  }) async {
+    if (!mounted || !_readerScrollController.hasClients) return false;
+    final viewportBox =
+        _readerViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    final itemBox = targetKey?.currentContext?.findRenderObject() as RenderBox?;
+    if (viewportBox == null ||
+        itemBox == null ||
+        !viewportBox.attached ||
+        !itemBox.attached) {
+      return false;
+    }
+
+    final viewportTop = viewportBox.localToGlobal(Offset.zero).dy;
+    final viewportHeight = viewportBox.size.height;
+    if (viewportHeight <= 0) return false;
+
+    final itemTop = itemBox.localToGlobal(Offset.zero).dy - viewportTop;
+    final itemBottom = itemTop + itemBox.size.height;
+
+    if (onlyIfOutsideBand &&
+        itemTop >= viewportHeight * 0.08 &&
+        itemBottom <= viewportHeight * 0.78) {
+      return true;
+    }
+
+    final desiredTop = viewportHeight * targetAlignment;
+    final delta = itemTop - desiredTop;
+    final position = _readerScrollController.position;
+    final targetOffset = (position.pixels + delta).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+
+    if ((targetOffset - position.pixels).abs() < 4.0) {
+      return true;
+    }
+
+    _programmaticScrollDepth++;
+    try {
+      await _readerScrollController.animateTo(
+        targetOffset,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    } catch (_) {
+      // Ignore interruption if another scroll superseded this animation.
+    } finally {
+      _programmaticScrollDepth = (_programmaticScrollDepth - 1).clamp(0, 999);
+    }
+    return true;
   }
 
   void _scrollToActiveIfNeeded(int activeBatchIndex) {
     if (!_autoFollow || _lastAutoScrolledBatchIndex == activeBatchIndex) return;
     _lastAutoScrolledBatchIndex = activeBatchIndex;
+    _lastAutoScrolledChunkKey = null;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || !_autoFollow) return;
-      final ctx = _batchKeys[activeBatchIndex]?.currentContext;
-      if (ctx != null) {
-        _isProgrammaticScroll = true;
-        try {
-          await Scrollable.ensureVisible(
-            ctx,
-            alignment: 0.25,
-            duration: const Duration(milliseconds: 350),
-            curve: Curves.easeOutCubic,
-            alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
-          );
-        } finally {
-          _isProgrammaticScroll = false;
-        }
-      } else {
+      final scrolled = await _animateKeyToViewportAlignment(
+        _batchKeys[activeBatchIndex],
+        targetAlignment: 0.22,
+      );
+      if (!scrolled && mounted && _autoFollow) {
         setState(() => _recenterReaderOnBatch(activeBatchIndex));
       }
     });
+  }
+
+  void _scrollActiveChunkIfNeeded(int batchIndex, int chunkIdx) {
+    if (!_autoFollow) return;
+    final compositeKey = batchIndex * 10000 + chunkIdx;
+    if (_lastAutoScrolledChunkKey == compositeKey) return;
+    _lastAutoScrolledChunkKey = compositeKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || !_autoFollow) return;
+      await _animateKeyToViewportAlignment(
+        _activeChunkKeys[chunkIdx],
+        targetAlignment: 0.28,
+        onlyIfOutsideBand: true,
+      );
+    });
+  }
+
+  void _resumeAutoFollowOnBatch(int batchIndex) {
+    setState(() {
+      _autoFollow = true;
+      _lastAutoScrolledBatchIndex = null;
+      _lastAutoScrolledChunkKey = null;
+    });
+    _scrollToActiveIfNeeded(batchIndex);
   }
 
   Future<void> _onAppStateUpdate() async {
@@ -443,8 +543,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (recenter || _showSectionsView) {
         _recenterReaderOnBatch(batch.batchIndex);
       } else {
+        // Leave _lastAutoScrolledBatchIndex null so _scrollToActiveIfNeeded
+        // smoothly scrolls the tapped paragraph into comfortable view.
         _autoFollow = true;
-        _lastAutoScrolledBatchIndex = batch.batchIndex;
+        _lastAutoScrolledBatchIndex = null;
+        _lastAutoScrolledChunkKey = null;
       }
       _showSectionsView = false;
     });
@@ -509,8 +612,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     final player = widget.appState.playerService.player;
     final hasPlayable = _batches.any((b) => b.isDone);
 
-    final isLandscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
+    final orientation = MediaQuery.orientationOf(context);
+    if (_lastOrientation != null && _lastOrientation != orientation) {
+      // Orientation changed (e.g., portrait <-> landscape): force re-aligning
+      // the active karaoke batch into the new viewport height.
+      _lastAutoScrolledBatchIndex = null;
+      _lastAutoScrolledChunkKey = null;
+    }
+    _lastOrientation = orientation;
+
+    final isLandscape = orientation == Orientation.landscape;
     final showReaderContent =
         !_showSectionsView && (hasPlayable || _viewingBatchIndex != null);
     final hideAppBar = (isLandscape && showReaderContent) ||
@@ -651,7 +762,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                 if (showReaderContent)
                   IconButton(
                     tooltip: 'Pantalla completa',
-                    onPressed: () => setState(() => _focusMode = true),
+                    onPressed: () => setState(() {
+                      _focusMode = true;
+                      _lastAutoScrolledBatchIndex = null;
+                    }),
                     icon: const Icon(Icons.fullscreen),
                   ),
                 IconButton(
@@ -718,8 +832,14 @@ class _PlayerScreenState extends State<PlayerScreen>
               IconButton.filledTonal(
                 iconSize: 20,
                 visualDensity: VisualDensity.compact,
-                onPressed: () => widget.appState.playerService
-                    .skipBy(const Duration(seconds: -10)),
+                onPressed: () {
+                  setState(() {
+                    _autoFollow = true;
+                    _lastAutoScrolledBatchIndex = null;
+                  });
+                  widget.appState.playerService
+                      .skipBy(const Duration(seconds: -10));
+                },
                 icon: const Icon(Icons.replay_10),
                 tooltip: '-10s',
               ),
@@ -740,8 +860,14 @@ class _PlayerScreenState extends State<PlayerScreen>
               IconButton.filledTonal(
                 iconSize: 20,
                 visualDensity: VisualDensity.compact,
-                onPressed: () => widget.appState.playerService
-                    .skipBy(const Duration(seconds: 10)),
+                onPressed: () {
+                  setState(() {
+                    _autoFollow = true;
+                    _lastAutoScrolledBatchIndex = null;
+                  });
+                  widget.appState.playerService
+                      .skipBy(const Duration(seconds: 10));
+                },
                 icon: const Icon(Icons.forward_10),
                 tooltip: '+10s',
               ),
@@ -794,13 +920,22 @@ class _PlayerScreenState extends State<PlayerScreen>
             children: [
               IconButton(
                 tooltip: 'Salir de pantalla completa',
-                onPressed: () => setState(() => _focusMode = false),
+                onPressed: () => setState(() {
+                  _focusMode = false;
+                  _lastAutoScrolledBatchIndex = null;
+                }),
                 icon: const Icon(Icons.fullscreen_exit),
               ),
               IconButton(
                 tooltip: '-10s',
-                onPressed: () => widget.appState.playerService
-                    .skipBy(const Duration(seconds: -10)),
+                onPressed: () {
+                  setState(() {
+                    _autoFollow = true;
+                    _lastAutoScrolledBatchIndex = null;
+                  });
+                  widget.appState.playerService
+                      .skipBy(const Duration(seconds: -10));
+                },
                 icon: const Icon(Icons.replay_10),
               ),
               StreamBuilder<PlayerState>(
@@ -816,8 +951,14 @@ class _PlayerScreenState extends State<PlayerScreen>
               ),
               IconButton(
                 tooltip: '+10s',
-                onPressed: () => widget.appState.playerService
-                    .skipBy(const Duration(seconds: 10)),
+                onPressed: () {
+                  setState(() {
+                    _autoFollow = true;
+                    _lastAutoScrolledBatchIndex = null;
+                  });
+                  widget.appState.playerService
+                      .skipBy(const Duration(seconds: 10));
+                },
                 icon: const Icon(Icons.forward_10),
               ),
               const Spacer(),
@@ -948,15 +1089,25 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
 
         return Stack(
+          key: _readerViewportKey,
           children: [
-            NotificationListener<ScrollStartNotification>(
+            NotificationListener<ScrollNotification>(
               onNotification: (notification) {
-                // Only disable auto-follow on a genuine human finger drag,
-                // never on programmatic Scrollable.ensureVisible animations.
-                if (notification.dragDetails != null &&
-                    !_isProgrammaticScroll &&
-                    _autoFollow) {
-                  setState(() => _autoFollow = false);
+                if (notification is ScrollStartNotification) {
+                  _humanDragAccumulator = 0.0;
+                } else if (notification is ScrollUpdateNotification) {
+                  // Only pause auto-follow after an intentional human finger
+                  // drag (> 48px), never on programmatic animations or tiny
+                  // accidental taps/brushes on the touchscreen.
+                  if (notification.dragDetails != null &&
+                      _programmaticScrollDepth == 0 &&
+                      _autoFollow) {
+                    _humanDragAccumulator +=
+                        (notification.scrollDelta ?? 0.0).abs();
+                    if (_humanDragAccumulator > 48.0) {
+                      setState(() => _autoFollow = false);
+                    }
+                  }
                 }
                 return false;
               },
@@ -964,6 +1115,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 key: ValueKey('reader_scroll_$_readerAnchorNonce'),
                 controller: _readerScrollController,
                 center: _centerKey,
+                anchor: beforeCount > 0 ? 0.22 : 0.0,
                 slivers: [
                   if (beforeCount > 0)
                     SliverList.builder(
@@ -976,7 +1128,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     itemCount: afterCount,
                     itemBuilder: (context, i) => buildItemAt(safeAnchor + i),
                   ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 96)),
+                  const SliverToBoxAdapter(child: SizedBox(height: 160)),
                 ],
               ),
             ),
@@ -985,9 +1137,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 right: 16,
                 bottom: 16,
                 child: FilledButton.tonalIcon(
-                  onPressed: () {
-                    setState(() => _recenterReaderOnBatch(activeBatchIndex));
-                  },
+                  onPressed: () => _resumeAutoFollowOnBatch(activeBatchIndex),
                   icon: const Icon(Icons.my_location, size: 18),
                   label: const Text('Volver al audio'),
                 ),
@@ -1059,21 +1209,37 @@ class _PlayerScreenState extends State<PlayerScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     for (var i = 0; i < timings.length; i++) ...[
-                      GestureDetector(
-                        onTap: () => player.seek(
-                          Duration(
-                            milliseconds: (timings[i].startSec * 1000).round(),
-                          ),
-                        ),
-                        child: _buildHighlightedWords(
-                          context,
-                          chunk: timings[i],
-                          posSec: posSec,
-                          isActive:
+                      Builder(
+                        builder: (context) {
+                          final isChunkActive =
                               posSec >= timings[i].startSec &&
-                              posSec <= timings[i].endSec + 0.35,
-                          isPast: posSec > timings[i].endSec + 0.35,
-                        ),
+                              posSec <= timings[i].endSec + 0.35;
+                          if (isChunkActive && timings.length > 1) {
+                            _scrollActiveChunkIfNeeded(batch.batchIndex, i);
+                          }
+                          final chunkKey = _activeChunkKeys.putIfAbsent(
+                            i,
+                            () => GlobalKey(),
+                          );
+                          return KeyedSubtree(
+                            key: chunkKey,
+                            child: GestureDetector(
+                              onTap: () => player.seek(
+                                Duration(
+                                  milliseconds:
+                                      (timings[i].startSec * 1000).round(),
+                                ),
+                              ),
+                              child: _buildHighlightedWords(
+                                context,
+                                chunk: timings[i],
+                                posSec: posSec,
+                                isActive: isChunkActive,
+                                isPast: posSec > timings[i].endSec + 0.35,
+                              ),
+                            ),
+                          );
+                        },
                       ),
                       if (i < timings.length - 1) const SizedBox(height: 10),
                     ],
@@ -1613,7 +1779,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                         max: maxMs,
                         onChanged: (v) => setState(() => _dragValueMs = v),
                         onChangeEnd: (v) {
-                          setState(() => _dragValueMs = null);
+                          setState(() {
+                            _dragValueMs = null;
+                            _autoFollow = true;
+                            _lastAutoScrolledBatchIndex = null;
+                          });
                           player.seek(Duration(milliseconds: v.round()));
                         },
                       ),
@@ -1657,8 +1827,14 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                   IconButton.filledTonal(
                     iconSize: 26,
-                    onPressed: () => widget.appState.playerService
-                        .skipBy(const Duration(seconds: -10)),
+                    onPressed: () {
+                      setState(() {
+                        _autoFollow = true;
+                        _lastAutoScrolledBatchIndex = null;
+                      });
+                      widget.appState.playerService
+                          .skipBy(const Duration(seconds: -10));
+                    },
                     icon: const Icon(Icons.replay_10),
                     tooltip: '-10s',
                   ),
@@ -1676,8 +1852,14 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                   IconButton.filledTonal(
                     iconSize: 26,
-                    onPressed: () => widget.appState.playerService
-                        .skipBy(const Duration(seconds: 10)),
+                    onPressed: () {
+                      setState(() {
+                        _autoFollow = true;
+                        _lastAutoScrolledBatchIndex = null;
+                      });
+                      widget.appState.playerService
+                          .skipBy(const Duration(seconds: 10));
+                    },
                     icon: const Icon(Icons.forward_10),
                     tooltip: '+10s',
                   ),
