@@ -591,5 +591,83 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 4: landscape reader uses full-height side-rail layout with zero overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(915, 412);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 22);
+
+          final book = BookRecord(
+            id: 'book-landscape',
+            title: 'Landscape Book',
+            pdfLocalPath: '/tmp/ls.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 4,
+            completedBatches: 4,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 3,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 4; i++)
+              AudioBatchRecord(
+                bookId: 'book-landscape',
+                batchIndex: i,
+                chapterIndex: 0,
+                chapterTitle: 'Chapter 1',
+                localAudioPath: '/tmp/ls_$i.wav',
+                durationSec: 5.0,
+                status: 'done',
+                previewText: 'Landscape reading paragraph $i.',
+              ),
+          ]);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          await tester.pumpAndSettle();
+
+          // In landscape reader mode, AppBar is hidden so the full vertical height
+          // goes to the karaoke text + slim side rail.
+          expect(find.byType(AppBar), findsNothing);
+          expect(find.byType(CustomScrollView), findsOneWidget);
+          expect(find.byIcon(Icons.text_fields), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
   });
 }

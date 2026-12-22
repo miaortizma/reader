@@ -73,6 +73,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _speed = 1.0;
   double? _dragValueMs;
   double _fontSize = 20.0;
+  bool _useSerif = true;
+  bool _focusMode = false;
   _ReaderTheme _readerTheme = _ReaderTheme.system;
   Timer? _sleepTimer;
   int? _sleepMinutesRemaining;
@@ -187,6 +189,20 @@ class _PlayerScreenState extends State<PlayerScreen>
                     },
                   ),
                   const SizedBox(height: 8),
+                  const Text('Tipografía'),
+                  const SizedBox(height: 8),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: true, label: Text('Serif (Libro)')),
+                      ButtonSegment(value: false, label: Text('Sans-serif')),
+                    ],
+                    selected: {_useSerif},
+                    onSelectionChanged: (sel) {
+                      setState(() => _useSerif = sel.first);
+                      setSheetState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 12),
                   const Text('Tema del lector'),
                   const SizedBox(height: 8),
                   SegmentedButton<_ReaderTheme>(
@@ -441,117 +457,328 @@ class _PlayerScreenState extends State<PlayerScreen>
     final player = widget.appState.playerService.player;
     final hasPlayable = _batches.any((b) => b.isDone);
 
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    final showReaderContent =
+        !_showSectionsView && (hasPlayable || _viewingBatchIndex != null);
+    final hideAppBar = (isLandscape && showReaderContent) ||
+        (_focusMode && showReaderContent);
+
     final Color? readerBg = switch (_readerTheme) {
       _ReaderTheme.system => null,
       _ReaderTheme.sepia => const Color(0xFFF5ECD7),
       _ReaderTheme.amoled => const Color(0xFF000000),
     };
 
-    return Scaffold(
-      backgroundColor: readerBg,
-      appBar: AppBar(
-        backgroundColor: readerBg,
-        foregroundColor: _readerTheme == _ReaderTheme.sepia
-            ? const Color(0xFF2B2118)
-            : _readerTheme == _ReaderTheme.amoled
-            ? const Color(0xFFEAEAEA)
-            : null,
-        title: Text(widget.book.title),
-        actions: [
-          if (_sleepMinutesRemaining != null)
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: Chip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.bedtime_outlined, size: 14),
-                  label: Text('${_sleepMinutesRemaining}m'),
+    final readerFg = _readerTheme == _ReaderTheme.sepia
+        ? const Color(0xFF2B2118)
+        : _readerTheme == _ReaderTheme.amoled
+        ? const Color(0xFFEAEAEA)
+        : null;
+
+    Widget buildMainContent() {
+      if (_loading) {
+        return const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 16),
+                Text(
+                  'Analizando PDF y creando tabla de contenidos...',
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      if (_error != null) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(_error!, textAlign: TextAlign.center),
+          ),
+        );
+      }
+
+      if (isLandscape && showReaderContent) {
+        return SafeArea(
+          child: Row(
+            children: [
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 680),
+                    child: _buildKaraokeReader(context, player),
+                  ),
                 ),
               ),
-            ),
-          IconButton(
-            tooltip: 'Confort de lectura (Aa)',
-            onPressed: _showReadingComfortSheet,
-            icon: const Icon(Icons.text_fields),
+              const VerticalDivider(width: 1),
+              _buildLandscapeSideRail(context, player, hasPlayable),
+            ],
           ),
-          TextButton.icon(
-            onPressed: () =>
-                setState(() => _showSectionsView = !_showSectionsView),
-            icon: Icon(
-              _showSectionsView ? Icons.auto_stories_outlined : Icons.toc,
-              size: 18,
-            ),
-            label: Text(_showSectionsView ? 'Lector' : 'Índice'),
-          ),
-        ],
-      ),
-      body: _loading
-          ? const Center(
+        );
+      }
+
+      return Column(
+        children: [
+          if (widget.appState.conversionService.isRunning &&
+              widget.appState.activeProgress != null &&
+              !_focusMode)
+            Material(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
               child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Row(
                   children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 16),
-                    Text(
-                      'Analizando PDF y creando tabla de contenidos...',
-                      textAlign: TextAlign.center,
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.appState.activeProgress!.stage,
+                        style: Theme.of(context).textTheme.bodySmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: widget.appState.cancelActiveConversion,
+                      child: const Text('Pausar'),
                     ),
                   ],
                 ),
               ),
-            )
-          : _error != null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(_error!, textAlign: TextAlign.center),
-              ),
-            )
-          : Column(
-              children: [
-                if (widget.appState.conversionService.isRunning &&
-                    widget.appState.activeProgress != null)
-                  Material(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            ),
+          Expanded(
+            child: showReaderContent
+                ? SafeArea(
+                    top: _focusMode,
+                    bottom: false,
+                    child: _buildKaraokeReader(context, player),
+                  )
+                : _buildSectionsList(context),
+          ),
+          if (hasPlayable)
+            _focusMode && showReaderContent
+                ? _buildMiniFocusBar(context, player)
+                : _buildCompactControls(context, player),
+        ],
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: readerBg,
+      appBar: hideAppBar
+          ? null
+          : AppBar(
+              backgroundColor: readerBg,
+              foregroundColor: readerFg,
+              title: Text(widget.book.title),
+              actions: [
+                if (_sleepMinutesRemaining != null)
+                  Center(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      child: Row(
-                        children: [
-                          const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              widget.appState.activeProgress!.stage,
-                              style: Theme.of(context).textTheme.bodySmall,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: widget.appState.cancelActiveConversion,
-                            child: const Text('Pausar'),
-                          ),
-                        ],
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Chip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.bedtime_outlined, size: 14),
+                        label: Text('${_sleepMinutesRemaining}m'),
                       ),
                     ),
                   ),
-                Expanded(
-                  child: (_showSectionsView || (!hasPlayable && _viewingBatchIndex == null))
-                      ? _buildSectionsList(context)
-                      : _buildKaraokeReader(context, player),
+                if (showReaderContent)
+                  IconButton(
+                    tooltip: 'Pantalla completa',
+                    onPressed: () => setState(() => _focusMode = true),
+                    icon: const Icon(Icons.fullscreen),
+                  ),
+                IconButton(
+                  tooltip: 'Confort de lectura (Aa)',
+                  onPressed: _showReadingComfortSheet,
+                  icon: const Icon(Icons.text_fields),
                 ),
-                if (hasPlayable) _buildCompactControls(context, player),
+                TextButton.icon(
+                  onPressed: () =>
+                      setState(() => _showSectionsView = !_showSectionsView),
+                  icon: Icon(
+                    _showSectionsView
+                        ? Icons.auto_stories_outlined
+                        : Icons.toc,
+                    size: 18,
+                  ),
+                  label: Text(_showSectionsView ? 'Lector' : 'Índice'),
+                ),
               ],
             ),
+      body: buildMainContent(),
+    );
+  }
+
+  Widget _buildLandscapeSideRail(
+    BuildContext context,
+    AudioPlayer player,
+    bool hasPlayable,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      width: 92,
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'Volver',
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.arrow_back),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  iconSize: 20,
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Confort (Aa)',
+                  onPressed: _showReadingComfortSheet,
+                  icon: const Icon(Icons.text_fields),
+                ),
+                IconButton(
+                  iconSize: 20,
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Índice',
+                  onPressed: () => setState(() => _showSectionsView = true),
+                  icon: const Icon(Icons.toc),
+                ),
+              ],
+            ),
+            if (hasPlayable) ...[
+              const Divider(height: 12),
+              IconButton.filledTonal(
+                iconSize: 20,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => widget.appState.playerService
+                    .skipBy(const Duration(seconds: -10)),
+                icon: const Icon(Icons.replay_10),
+                tooltip: '-10s',
+              ),
+              const SizedBox(height: 6),
+              StreamBuilder<PlayerState>(
+                stream: player.playerStateStream,
+                builder: (context, snap) {
+                  final playing = snap.data?.playing ?? false;
+                  return IconButton.filled(
+                    iconSize: 30,
+                    onPressed: () =>
+                        widget.appState.playerService.togglePlayPause(),
+                    icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                  );
+                },
+              ),
+              const SizedBox(height: 6),
+              IconButton.filledTonal(
+                iconSize: 20,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => widget.appState.playerService
+                    .skipBy(const Duration(seconds: 10)),
+                icon: const Icon(Icons.forward_10),
+                tooltip: '+10s',
+              ),
+              const SizedBox(height: 6),
+              PopupMenuButton<double>(
+                tooltip: 'Velocidad',
+                initialValue: _speed,
+                onSelected: (s) {
+                  setState(() => _speed = s);
+                  widget.appState.playerService.setSpeed(s);
+                },
+                itemBuilder: (_) => _speeds
+                    .map((s) => PopupMenuItem(value: s, child: Text('${s}x')))
+                    .toList(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${_speed}x',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMiniFocusBar(BuildContext context, AudioPlayer player) {
+    return Material(
+      elevation: 2,
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: 'Salir de pantalla completa',
+                onPressed: () => setState(() => _focusMode = false),
+                icon: const Icon(Icons.fullscreen_exit),
+              ),
+              IconButton(
+                tooltip: '-10s',
+                onPressed: () => widget.appState.playerService
+                    .skipBy(const Duration(seconds: -10)),
+                icon: const Icon(Icons.replay_10),
+              ),
+              StreamBuilder<PlayerState>(
+                stream: player.playerStateStream,
+                builder: (context, snap) {
+                  final playing = snap.data?.playing ?? false;
+                  return IconButton.filled(
+                    onPressed: () =>
+                        widget.appState.playerService.togglePlayPause(),
+                    icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                  );
+                },
+              ),
+              IconButton(
+                tooltip: '+10s',
+                onPressed: () => widget.appState.playerService
+                    .skipBy(const Duration(seconds: 10)),
+                icon: const Icon(Icons.forward_10),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Confort (Aa)',
+                onPressed: _showReadingComfortSheet,
+                icon: const Icon(Icons.text_fields),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -653,7 +880,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                               : 'Fragmento ${batch.batchIndex + 1}',
                           style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                             fontSize: _fontSize,
-                            height: 1.55,
+                            fontFamily: _useSerif ? 'serif' : null,
+                            height: 1.6,
                             color: _readerTextColor(
                               context,
                               alpha: isPast ? 145 : 210,
@@ -825,7 +1053,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     final colorScheme = Theme.of(context).colorScheme;
     final baseStyle = Theme.of(context).textTheme.bodyLarge?.copyWith(
       fontSize: _fontSize + 1,
-      height: 1.55,
+      fontFamily: _useSerif ? 'serif' : null,
+      height: 1.6,
       fontWeight: FontWeight.w400,
       color: _readerTextColor(context, alpha: isPast ? 140 : 255),
     );
