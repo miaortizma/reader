@@ -4,15 +4,18 @@ import '../app_state.dart';
 import '../core/system/device_resource_monitor.dart';
 import '../data/models/book_models.dart';
 
-/// Persistent top status strip showing Offline / Colab mode and live
-/// device CPU & RAM usage while synthesizing locally.
+/// Compact top status strip showing Offline / Colab mode and (optionally)
+/// live device CPU & RAM usage. Tapping when the offline voice pack is missing
+/// triggers [onPendingModelTap] so the user can download it immediately.
 class OfflineStatusBar extends StatefulWidget {
   const OfflineStatusBar({
     super.key,
     required this.appState,
+    this.onPendingModelTap,
   });
 
   final ReaderAppState appState;
+  final VoidCallback? onPendingModelTap;
 
   @override
   State<OfflineStatusBar> createState() => _OfflineStatusBarState();
@@ -24,11 +27,21 @@ class _OfflineStatusBarState extends State<OfflineStatusBar> {
   @override
   void initState() {
     super.initState();
-    _monitor.start();
+    _syncMonitorState();
+    widget.appState.addListener(_syncMonitorState);
+  }
+
+  void _syncMonitorState() {
+    if (widget.appState.showResourceMonitor) {
+      _monitor.start();
+    } else {
+      _monitor.stop();
+    }
   }
 
   @override
   void dispose() {
+    widget.appState.removeListener(_syncMonitorState);
     _monitor.dispose();
     super.dispose();
   }
@@ -65,81 +78,91 @@ class _OfflineStatusBarState extends State<OfflineStatusBar> {
                 : colorScheme.onSurfaceVariant)
             : colorScheme.onTertiaryContainer;
 
+        final modelMissing =
+            !appState.localKokoroReady && !appState.isDownloadingLocalModel;
+
         String modeLabel;
         if (appState.isDownloadingLocalModel) {
           final pct = appState.localModelProgress != null
               ? ' ${(appState.localModelProgress! * 100).round()}%'
               : '';
-          modeLabel = 'OFFLINE • Descargando Kokoro$pct';
+          modeLabel = 'OFFLINE • Descargando voz$pct';
         } else if (isColabActive) {
           modeLabel = 'COLAB GPU • Activo';
         } else if (isRunning) {
-          modeLabel = 'OFFLINE • Procesando';
+          modeLabel = 'OFFLINE • Generando audio';
         } else if (appState.localKokoroReady) {
           modeLabel = 'MODO OFFLINE';
         } else {
-          modeLabel = 'OFFLINE • Modelo pendiente';
+          modeLabel = 'OFFLINE • Toca para descargar voz';
         }
 
         return Material(
           color: bgColor,
-          child: SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              child: StreamBuilder<ResourceSnapshot>(
-                stream: _monitor.stream,
-                initialData: _monitor.latest,
-                builder: (context, snap) {
-                  final metrics = snap.data ?? _monitor.latest;
-                  final cpuText = metrics.cpuPercent != null
-                      ? 'CPU ${metrics.cpuPercent!.round()}%'
-                      : null;
-                  final ramText =
-                      metrics.ramMb > 0 ? 'RAM ${metrics.ramMb} MB' : null;
+          child: InkWell(
+            onTap: modelMissing ? widget.onPendingModelTap : null,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: StreamBuilder<ResourceSnapshot>(
+                  stream: _monitor.stream,
+                  initialData: _monitor.latest,
+                  builder: (context, snap) {
+                    final showMetrics = appState.showResourceMonitor;
+                    final metrics = snap.data ?? _monitor.latest;
+                    final cpuText = showMetrics && metrics.cpuPercent != null
+                        ? 'CPU ${metrics.cpuPercent!.round()}%'
+                        : null;
+                    final ramText = showMetrics && metrics.ramMb > 0
+                        ? 'RAM ${metrics.ramMb} MB'
+                        : null;
 
-                  return Row(
-                    children: [
-                      Icon(
-                        isColabActive
-                            ? Icons.cloud_done_outlined
-                            : isRunning
-                            ? Icons.memory
-                            : Icons.offline_bolt_outlined,
-                        size: 15,
-                        color: fgColor,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          modeLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.2,
-                            color: fgColor,
-                          ),
-                        ),
-                      ),
-                      if (cpuText != null) ...[
-                        _MetricPill(
-                          label: cpuText,
+                    return Row(
+                      children: [
+                        Icon(
+                          isColabActive
+                              ? Icons.cloud_done_outlined
+                              : isRunning
+                              ? Icons.graphic_eq
+                              : modelMissing
+                              ? Icons.download_for_offline_outlined
+                              : Icons.offline_bolt_outlined,
+                          size: 15,
                           color: fgColor,
-                          highlight: (metrics.cpuPercent ?? 0) >= 60,
                         ),
                         const SizedBox(width: 6),
-                      ],
-                      if (ramText != null)
-                        _MetricPill(
-                          label: ramText,
-                          color: fgColor,
-                          highlight: false,
+                        Expanded(
+                          child: Text(
+                            modeLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.2,
+                              color: fgColor,
+                            ),
+                          ),
                         ),
-                    ],
-                  );
-                },
+                        if (cpuText != null) ...[
+                          _MetricPill(
+                            label: cpuText,
+                            color: fgColor,
+                            highlight: (metrics.cpuPercent ?? 0) >= 60,
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        if (ramText != null)
+                          _MetricPill(
+                            label: ramText,
+                            color: fgColor,
+                            highlight: false,
+                          ),
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
           ),

@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
 import '../../data/models/book_models.dart';
+
+enum _ReaderTheme { system, sepia, amoled }
 
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
@@ -13,6 +17,48 @@ class PlayerScreen extends StatefulWidget {
 
   final ReaderAppState appState;
   final BookRecord book;
+
+  /// Computes the active karaoke word index weighted by word length and
+  /// punctuation pauses so long/multi-syllable words and commas/dashes stay
+  /// aligned with spoken audio instead of drifting uniformly.
+  static int computeActiveKaraokeWordIndex(
+    List<String> words,
+    double fraction,
+  ) {
+    if (words.isEmpty) return 0;
+    if (words.length == 1) return 0;
+    final clamped = fraction.clamp(0.0, 0.9999);
+
+    final weights = <double>[];
+    var totalWeight = 0.0;
+    for (final raw in words) {
+      final letters = raw.replaceAll(RegExp(r'[^A-Za-z0-9ÁÉÍÓÚáéíóúÜüÑñ]'), '');
+      var w = letters.length.clamp(2, 24).toDouble();
+      if (raw.endsWith('.') ||
+          raw.endsWith('!') ||
+          raw.endsWith('?') ||
+          raw.endsWith('…')) {
+        w += 6.0;
+      } else if (raw.endsWith(';') ||
+          raw.endsWith(':') ||
+          raw.endsWith('—') ||
+          raw.endsWith('–')) {
+        w += 4.5;
+      } else if (raw.endsWith(',')) {
+        w += 3.5;
+      }
+      weights.add(w);
+      totalWeight += w;
+    }
+
+    final target = clamped * totalWeight;
+    var acc = 0.0;
+    for (var i = 0; i < weights.length; i++) {
+      acc += weights[i];
+      if (target < acc) return i;
+    }
+    return words.length - 1;
+  }
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -25,8 +71,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _loading = true;
   String? _error;
   double _speed = 1.0;
+  double? _dragValueMs;
+  double _fontSize = 20.0;
+  _ReaderTheme _readerTheme = _ReaderTheme.system;
+  Timer? _sleepTimer;
+  int? _sleepMinutesRemaining;
   bool _showSectionsView = false;
   bool _showAllBatches = false;
+  final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   final Set<int> _expandedTocIndices = {};
   int? _pendingAutoPlayBatchIndex;
@@ -48,6 +100,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void initState() {
     super.initState();
+    _speed = widget.appState.playerService.player.speed;
     WidgetsBinding.instance.addObserver(this);
     widget.appState.addListener(_onAppStateUpdate);
     _initPlayer();
@@ -64,12 +117,124 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
+    _sleepTimer?.cancel();
+    _searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     widget.appState.playerService.saveCheckpointNow();
     widget.appState.refreshBooks();
     widget.appState.removeListener(_onAppStateUpdate);
     _readerScrollController.dispose();
     super.dispose();
+  }
+
+  void _setSleepTimer(int? minutes) {
+    _sleepTimer?.cancel();
+    if (minutes == null) {
+      setState(() => _sleepMinutesRemaining = null);
+      return;
+    }
+    setState(() => _sleepMinutesRemaining = minutes);
+    _sleepTimer = Timer.periodic(const Duration(minutes: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final next = (_sleepMinutesRemaining ?? 1) - 1;
+      if (next <= 0) {
+        timer.cancel();
+        widget.appState.playerService.player.pause();
+        setState(() => _sleepMinutesRemaining = null);
+      } else {
+        setState(() => _sleepMinutesRemaining = next);
+      }
+    });
+  }
+
+  void _showReadingComfortSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Confort de lectura',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Text('Tamaño de texto'),
+                      const Spacer(),
+                      Text('${_fontSize.round()} pt'),
+                    ],
+                  ),
+                  Slider(
+                    value: _fontSize,
+                    min: 16,
+                    max: 28,
+                    divisions: 12,
+                    onChanged: (v) {
+                      setState(() => _fontSize = v);
+                      setSheetState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('Tema del lector'),
+                  const SizedBox(height: 8),
+                  SegmentedButton<_ReaderTheme>(
+                    segments: const [
+                      ButtonSegment(
+                        value: _ReaderTheme.system,
+                        label: Text('Sistema'),
+                      ),
+                      ButtonSegment(
+                        value: _ReaderTheme.sepia,
+                        label: Text('Sepia'),
+                      ),
+                      ButtonSegment(
+                        value: _ReaderTheme.amoled,
+                        label: Text('AMOLED'),
+                      ),
+                    ],
+                    selected: {_readerTheme},
+                    onSelectionChanged: (sel) {
+                      setState(() => _readerTheme = sel.first);
+                      setSheetState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Temporizador de apagado'),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final mins in const [null, 15, 30, 45, 60])
+                        ChoiceChip(
+                          label: Text(mins == null ? 'Apagado' : '${mins}m'),
+                          selected: _sleepMinutesRemaining == mins,
+                          onSelected: (_) {
+                            _setSleepTimer(mins);
+                            setSheetState(() {});
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   void _recenterReaderOnBatch(int batchIndex) {
@@ -276,17 +441,47 @@ class _PlayerScreenState extends State<PlayerScreen>
     final player = widget.appState.playerService.player;
     final hasPlayable = _batches.any((b) => b.isDone);
 
+    final Color? readerBg = switch (_readerTheme) {
+      _ReaderTheme.system => null,
+      _ReaderTheme.sepia => const Color(0xFFF5ECD7),
+      _ReaderTheme.amoled => const Color(0xFF000000),
+    };
+
     return Scaffold(
+      backgroundColor: readerBg,
       appBar: AppBar(
+        backgroundColor: readerBg,
+        foregroundColor: _readerTheme == _ReaderTheme.sepia
+            ? const Color(0xFF2B2118)
+            : _readerTheme == _ReaderTheme.amoled
+            ? const Color(0xFFEAEAEA)
+            : null,
         title: Text(widget.book.title),
         actions: [
+          if (_sleepMinutesRemaining != null)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Chip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(Icons.bedtime_outlined, size: 14),
+                  label: Text('${_sleepMinutesRemaining}m'),
+                ),
+              ),
+            ),
           IconButton(
-            tooltip: _showSectionsView ? 'Vista lectura grande' : 'Secciones del PDF',
+            tooltip: 'Confort de lectura (Aa)',
+            onPressed: _showReadingComfortSheet,
+            icon: const Icon(Icons.text_fields),
+          ),
+          TextButton.icon(
             onPressed: () =>
                 setState(() => _showSectionsView = !_showSectionsView),
             icon: Icon(
-              _showSectionsView ? Icons.text_fields : Icons.toc,
+              _showSectionsView ? Icons.auto_stories_outlined : Icons.toc,
+              size: 18,
             ),
+            label: Text(_showSectionsView ? 'Lector' : 'Índice'),
           ),
         ],
       ),
@@ -457,11 +652,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                               ? batch.fullText
                               : 'Fragmento ${batch.batchIndex + 1}',
                           style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            fontSize: 20,
+                            fontSize: _fontSize,
                             height: 1.55,
-                            color: isPast
-                                ? colorScheme.onSurface.withAlpha(145)
-                                : colorScheme.onSurface.withAlpha(205),
+                            color: _readerTextColor(
+                              context,
+                              alpha: isPast ? 145 : 210,
+                            ),
                           ),
                         ),
                       ),
@@ -610,6 +806,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Color _readerTextColor(BuildContext context, {int alpha = 255}) {
+    final base = switch (_readerTheme) {
+      _ReaderTheme.system => Theme.of(context).colorScheme.onSurface,
+      _ReaderTheme.sepia => const Color(0xFF2B2118),
+      _ReaderTheme.amoled => const Color(0xFFEAEAEA),
+    };
+    return base.withAlpha(alpha);
+  }
+
   Widget _buildHighlightedWords(
     BuildContext context, {
     required ChunkTiming chunk,
@@ -619,11 +824,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     final baseStyle = Theme.of(context).textTheme.bodyLarge?.copyWith(
-      fontSize: 21,
+      fontSize: _fontSize + 1,
       height: 1.55,
-      color: isPast
-          ? colorScheme.onSurface.withAlpha(140)
-          : colorScheme.onSurface,
+      fontWeight: FontWeight.w400,
+      color: _readerTextColor(context, alpha: isPast ? 140 : 255),
     );
 
     if (!isActive) {
@@ -634,9 +838,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (words.isEmpty) return Text(chunk.text, style: baseStyle);
 
     final duration = (chunk.endSec - chunk.startSec).clamp(0.1, 600.0);
-    final fraction = ((posSec - chunk.startSec) / duration).clamp(0.0, 0.999);
-    final activeWordIdx = (fraction * words.length).floor().clamp(0, words.length - 1);
+    final fraction = ((posSec - chunk.startSec) / duration).clamp(0.0, 0.9999);
+    final activeWordIdx = PlayerScreen.computeActiveKaraokeWordIndex(
+      words,
+      fraction,
+    );
 
+    // Keep FontWeight constant across all spans to eliminate horizontal jitter.
     return RichText(
       text: TextSpan(
         style: baseStyle,
@@ -646,12 +854,15 @@ class _PlayerScreenState extends State<PlayerScreen>
               text: words[i],
               style: i == activeWordIdx
                   ? baseStyle?.copyWith(
-                      backgroundColor: colorScheme.primary,
-                      color: colorScheme.onPrimary,
-                      fontWeight: FontWeight.w700,
+                      backgroundColor: colorScheme.primary.withAlpha(55),
+                      color: colorScheme.primary,
+                      decoration: TextDecoration.underline,
+                      decorationColor: colorScheme.primary,
                     )
                   : i < activeWordIdx
-                  ? baseStyle?.copyWith(fontWeight: FontWeight.w500)
+                  ? baseStyle?.copyWith(
+                      color: _readerTextColor(context, alpha: 205),
+                    )
                   : baseStyle,
             ),
             if (i < words.length - 1) const TextSpan(text: ' '),
@@ -699,13 +910,17 @@ class _PlayerScreenState extends State<PlayerScreen>
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
           child: TextField(
+            controller: _searchController,
             decoration: InputDecoration(
               hintText: 'Buscar capítulo o sección...',
               prefixIcon: const Icon(Icons.search, size: 20),
               suffixIcon: _searchQuery.isNotEmpty
                   ? IconButton(
                       icon: const Icon(Icons.close, size: 18),
-                      onPressed: () => setState(() => _searchQuery = ''),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _searchQuery = '');
+                      },
                     )
                   : null,
               isDense: true,
@@ -736,7 +951,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ButtonSegment<bool>(
                         value: true,
                         icon: const Icon(Icons.view_list_outlined, size: 16),
-                        label: Text('Lotes (${_batches.length})'),
+                        label: Text('Fragmentos (${_batches.length})'),
                       ),
                     ],
                     selected: {_showAllBatches},
@@ -860,7 +1075,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       children: [
                         Text(
                           'Pág. ${entry.pageNumber} • '
-                          '${doneCount > 0 ? '$doneCount/$totalCount lotes listos' : '$totalCount ${totalCount == 1 ? 'lote' : 'lotes'}'}',
+                          '${doneCount > 0 ? '$doneCount/$totalCount listos' : '$totalCount ${totalCount == 1 ? 'fragmento' : 'fragmentos'}'}',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         if (doneCount > 0 && doneCount < totalCount) ...[
@@ -874,23 +1089,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ],
                     ),
                   ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (firstBatch != null)
-                        IconButton(
-                          tooltip: firstBatch.isDone
-                              ? 'Escuchar sección'
-                              : 'Abrir y escuchar desde aquí',
-                          icon: Icon(
-                            Icons.play_arrow_rounded,
-                            color: colorScheme.primary,
-                          ),
-                          onPressed: () => _jumpOrGenerateBatch(firstBatch),
-                        ),
-                      if (chapterBatches.length > 1)
-                        IconButton(
-                          tooltip: isExpanded ? 'Ocultar lotes' : 'Ver lotes',
+                  trailing: chapterBatches.length > 1
+                      ? IconButton(
+                          tooltip: isExpanded
+                              ? 'Ocultar fragmentos'
+                              : 'Ver fragmentos',
                           icon: Icon(
                             isExpanded
                                 ? Icons.expand_less
@@ -905,9 +1108,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                               }
                             });
                           },
-                        ),
-                    ],
-                  ),
+                        )
+                      : null,
                   onTap: firstBatch == null
                       ? null
                       : () => _jumpOrGenerateBatch(firstBatch),
@@ -1026,90 +1228,113 @@ class _PlayerScreenState extends State<PlayerScreen>
     return Material(
       elevation: 4,
       color: Theme.of(context).colorScheme.surfaceContainerLow,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            StreamBuilder<Duration>(
-              stream: player.positionStream,
-              builder: (context, posSnap) {
-                final pos = posSnap.data ?? Duration.zero;
-                final total = player.duration ?? Duration.zero;
-                final maxMs = total.inMilliseconds > 0
-                    ? total.inMilliseconds.toDouble()
-                    : 1.0;
-                final currentMs =
-                    pos.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
-                return Column(
-                  children: [
-                    Slider(
-                      value: currentMs,
-                      max: maxMs,
-                      onChanged: (v) => player.seek(
-                        Duration(milliseconds: v.round()),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              StreamBuilder<Duration>(
+                stream: player.positionStream,
+                builder: (context, posSnap) {
+                  final pos = posSnap.data ?? Duration.zero;
+                  final total = player.duration ?? Duration.zero;
+                  final maxMs = total.inMilliseconds > 0
+                      ? total.inMilliseconds.toDouble()
+                      : 1.0;
+                  final currentMs = (_dragValueMs ?? pos.inMilliseconds.toDouble())
+                      .clamp(0.0, maxMs);
+                  final displayPos = Duration(milliseconds: currentMs.round());
+                  return Column(
+                    children: [
+                      Slider(
+                        value: currentMs,
+                        max: maxMs,
+                        onChanged: (v) => setState(() => _dragValueMs = v),
+                        onChangeEnd: (v) {
+                          setState(() => _dragValueMs = null);
+                          player.seek(Duration(milliseconds: v.round()));
+                        },
                       ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            _formatDuration(displayPos),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          Text(
+                            _formatDuration(total),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  PopupMenuButton<double>(
+                    tooltip: 'Velocidad de reproducción',
+                    initialValue: _speed,
+                    onSelected: (s) {
+                      setState(() => _speed = s);
+                      widget.appState.playerService.setSpeed(s);
+                    },
+                    itemBuilder: (_) => _speeds
+                        .map(
+                          (s) => PopupMenuItem(value: s, child: Text('${s}x')),
+                        )
+                        .toList(),
+                    child: Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text('${_speed}x'),
                     ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(_formatDuration(pos)),
-                        Text(_formatDuration(total)),
-                      ],
+                  ),
+                  IconButton.filledTonal(
+                    iconSize: 26,
+                    onPressed: () => widget.appState.playerService
+                        .skipBy(const Duration(seconds: -10)),
+                    icon: const Icon(Icons.replay_10),
+                    tooltip: '-10s',
+                  ),
+                  StreamBuilder<PlayerState>(
+                    stream: player.playerStateStream,
+                    builder: (context, snap) {
+                      final playing = snap.data?.playing ?? false;
+                      return IconButton.filled(
+                        iconSize: 38,
+                        onPressed: () =>
+                            widget.appState.playerService.togglePlayPause(),
+                        icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                      );
+                    },
+                  ),
+                  IconButton.filledTonal(
+                    iconSize: 26,
+                    onPressed: () => widget.appState.playerService
+                        .skipBy(const Duration(seconds: 10)),
+                    icon: const Icon(Icons.forward_10),
+                    tooltip: '+10s',
+                  ),
+                  IconButton(
+                    tooltip: _showSectionsView ? 'Volver al lector' : 'Índice',
+                    onPressed: () =>
+                        setState(() => _showSectionsView = !_showSectionsView),
+                    icon: Icon(
+                      _showSectionsView
+                          ? Icons.auto_stories_outlined
+                          : Icons.toc,
                     ),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 6),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                IconButton.filledTonal(
-                  iconSize: 26,
-                  onPressed: () => widget.appState.playerService
-                      .skipBy(const Duration(seconds: -15)),
-                  icon: const Icon(Icons.replay_10),
-                  tooltip: '-15s',
-                ),
-                const SizedBox(width: 20),
-                StreamBuilder<PlayerState>(
-                  stream: player.playerStateStream,
-                  builder: (context, snap) {
-                    final playing = snap.data?.playing ?? false;
-                    return IconButton.filled(
-                      iconSize: 38,
-                      onPressed: () =>
-                          widget.appState.playerService.togglePlayPause(),
-                      icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-                    );
-                  },
-                ),
-                const SizedBox(width: 20),
-                IconButton.filledTonal(
-                  iconSize: 26,
-                  onPressed: () => widget.appState.playerService
-                      .skipBy(const Duration(seconds: 15)),
-                  icon: const Icon(Icons.forward_10),
-                  tooltip: '+15s',
-                ),
-                const SizedBox(width: 12),
-                PopupMenuButton<double>(
-                  initialValue: _speed,
-                  onSelected: (s) {
-                    setState(() => _speed = s);
-                    widget.appState.playerService.setSpeed(s);
-                  },
-                  itemBuilder: (_) => _speeds
-                      .map(
-                        (s) => PopupMenuItem(value: s, child: Text('${s}x')),
-                      )
-                      .toList(),
-                  child: Chip(label: Text('${_speed}x')),
-                ),
-              ],
-            ),
-          ],
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

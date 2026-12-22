@@ -178,7 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final colorScheme = Theme.of(context).colorScheme;
 
         return Scaffold(
-          appBar: AppBar(title: const Text('Ajustes de Motores TTS')),
+          appBar: AppBar(title: const Text('Ajustes')),
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -201,7 +201,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Kokoro-82M Local (Offline)',
+                              'Voz Offline (Kokoro)',
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
@@ -210,8 +210,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 8),
                       Text(
                         widget.appState.localKokoroReady
-                            ? 'Modelo INT8 descargado (~132 MB). Listo para convertir PDFs 100% offline en tu celular sin Google Colab.'
-                            : 'Descarga el modelo cuantizado INT8 (~132 MB) una sola vez para convertir PDFs directamente en tu celular sin internet.',
+                            ? 'Paquete de voz descargado (~132 MB). Tus PDFs se convierten 100% en tu teléfono sin internet.'
+                            : 'Descarga el paquete de voz offline (~132 MB) una sola vez para convertir tus PDFs sin internet ni cuentas externas.',
                       ),
                       if (widget.appState.isDownloadingLocalModel) ...[
                         const SizedBox(height: 12),
@@ -245,7 +245,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                             ..showSnackBar(
                                               const SnackBar(
                                                 content: Text(
-                                                  'Modelo Kokoro-82M INT8 listo offline.',
+                                                  'Paquete de voz offline listo.',
                                                 ),
                                               ),
                                             );
@@ -257,7 +257,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                             ..showSnackBar(
                                               SnackBar(
                                                 content: Text(
-                                                  'Error descargando modelo: $e',
+                                                  'Error descargando voz: $e',
                                                 ),
                                               ),
                                             );
@@ -265,13 +265,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       }
                                     },
                               icon: const Icon(Icons.download),
-                              label: const Text('Descargar modelo (~132 MB)'),
+                              label: const Text('Descargar (132 MB)'),
                             )
                           else
                             OutlinedButton.icon(
                               onPressed: widget.appState.isDownloadingLocalModel
                                   ? null
                                   : () async {
+                                      final confirm = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text(
+                                            '¿Eliminar paquete de voz?',
+                                          ),
+                                          content: const Text(
+                                            'Se borrarán ~132 MB del paquete de voz offline. Tendrás que volver a descargarlo para sintetizar nuevos fragmentos.',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.of(ctx).pop(false),
+                                              child: const Text('Cancelar'),
+                                            ),
+                                            FilledButton(
+                                              style: FilledButton.styleFrom(
+                                                backgroundColor:
+                                                    colorScheme.error,
+                                                foregroundColor:
+                                                    colorScheme.onError,
+                                              ),
+                                              onPressed: () =>
+                                                  Navigator.of(ctx).pop(true),
+                                              child: const Text('Eliminar'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (confirm != true) return;
                                       await widget.appState
                                           .deleteLocalKokoroModel();
                                       if (context.mounted) {
@@ -280,14 +310,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           ..showSnackBar(
                                             const SnackBar(
                                               content: Text(
-                                                'Modelo local eliminado.',
+                                                'Paquete de voz eliminado.',
                                               ),
                                             ),
                                           );
                                       }
                                     },
                               icon: const Icon(Icons.delete_outline),
-                              label: const Text('Eliminar modelo'),
+                              label: const Text('Eliminar voz'),
                             ),
                         ],
                       ),
@@ -297,164 +327,167 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 12),
               Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                child: SwitchListTile(
+                  title: const Text('Mostrar monitor de CPU y RAM'),
+                  subtitle: const Text(
+                    'Muestra el consumo del teléfono en la barra superior.',
+                  ),
+                  value: widget.appState.showResourceMonitor,
+                  onChanged: widget.appState.setShowResourceMonitor,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ExpansionTile(
+                  initiallyExpanded: creds != null,
+                  leading: Icon(
+                    creds == null
+                        ? Icons.cloud_outlined
+                        : Icons.cloud_done_outlined,
+                    color: creds == null
+                        ? colorScheme.outline
+                        : colorScheme.primary,
+                  ),
+                  title: const Text('Google Colab GPU (Opcional)'),
+                  subtitle: Text(
+                    creds == null
+                        ? 'Avanzado • Usa tu propia GPU en la nube'
+                        : 'Conectado: ${creds.email ?? "Cuenta Google"}',
+                  ),
+                  childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(
+                          Text(
                             creds == null
-                                ? Icons.cloud_off_outlined
-                                : Icons.check_circle_outline,
-                            color: creds == null
-                                ? colorScheme.outline
-                                : colorScheme.primary,
+                                ? 'Opcional: conecta tu cuenta de Google para sintetizar con modelos más pesados (Qwen3 / Chatterbox) usando tu propia GPU de Colab.'
+                                : 'Conectado: ${creds.email ?? (creds.isManualToken ? "Token manual (Dev)" : "Cuenta Google")}',
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Google Colab',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              if (creds == null)
+                                FilledButton.icon(
+                                  onPressed:
+                                      isSigningIn ? null : _signInWithGoogle,
+                                  icon: isSigningIn
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.login),
+                                  label: Text(
+                                    isSigningIn
+                                        ? 'Conectando...'
+                                        : 'Conectar Google',
+                                  ),
+                                )
+                              else ...[
+                                FilledButton.tonalIcon(
+                                  onPressed: _testingConnection
+                                      ? null
+                                      : _testColabConnection,
+                                  icon: _testingConnection
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.cloud_done_outlined),
+                                  label: const Text('Probar'),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed:
+                                      isSigningIn ? null : _signInWithGoogle,
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('Cambiar'),
+                                ),
+                                TextButton(
+                                  onPressed: () async {
+                                    await widget.appState.authService.signOut();
+                                    await widget.appState.refreshAuth();
+                                    if (mounted) {
+                                      setState(() {
+                                        _connectionReport = null;
+                                        _authError = null;
+                                      });
+                                    }
+                                  },
+                                  child: const Text('Desconectar'),
+                                ),
+                              ],
+                            ],
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        creds == null
-                            ? 'Conecta tu cuenta de Google para convertir tus PDFs a audio offline usando tu propia GPU de Google Colab (Free, Pro o Pro+).'
-                            : 'Conectado: ${creds.email ?? (creds.isManualToken ? "Token manual (Dev)" : "Cuenta Google")}',
-                      ),
-                      const SizedBox(height: 14),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          if (creds == null)
-                            FilledButton.icon(
-                              onPressed: isSigningIn ? null : _signInWithGoogle,
-                              icon: isSigningIn
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.login),
-                              label: Text(
-                                isSigningIn
-                                    ? 'Conectando...'
-                                    : 'Conectar con Google',
+                          if (_authError != null) ...[
+                            const SizedBox(height: 12),
+                            SelectableText(
+                              _authError!,
+                              style: TextStyle(
+                                color: colorScheme.error,
+                                fontSize: 13,
                               ),
-                            )
-                          else ...[
-                            FilledButton.tonalIcon(
-                              onPressed: _testingConnection
-                                  ? null
-                                  : _testColabConnection,
-                              icon: _testingConnection
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.cloud_done_outlined),
-                              label: const Text('Probar conexión'),
                             ),
-                            OutlinedButton.icon(
-                              onPressed: isSigningIn ? null : _signInWithGoogle,
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('Cambiar cuenta'),
-                            ),
-                            TextButton(
-                              onPressed: () async {
-                                await widget.appState.authService.signOut();
-                                await widget.appState.refreshAuth();
-                                if (mounted) {
-                                  setState(() {
-                                    _connectionReport = null;
-                                    _authError = null;
-                                  });
-                                }
+                          ],
+                          if (_connectionReport != null) ...[
+                            const SizedBox(height: 12),
+                            SelectableText(_connectionReport!),
+                          ],
+                          if (creds != null) ...[
+                            const Divider(height: 24),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Apagar GPU al terminar cada libro',
+                              ),
+                              subtitle: const Text(
+                                'Solo apaga sesiones creadas por Reader.',
+                              ),
+                              value: widget.appState.autoShutdownGpu,
+                              onChanged: (v) {
+                                setState(
+                                  () => widget.appState.autoShutdownGpu = v,
+                                );
                               },
-                              child: const Text('Cerrar sesión'),
                             ),
+                            Text('Sesiones GPU activas: ${activeRuntimes.length}'),
+                            if (activeRuntimes.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: colorScheme.error,
+                                  foregroundColor: colorScheme.onError,
+                                ),
+                                onPressed: () async {
+                                  final count = await widget.appState
+                                      .shutdownAllOwnedRuntimes();
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('$count GPU(s) apagada(s).'),
+                                      ),
+                                    );
+                                  }
+                                },
+                                icon: const Icon(Icons.power_settings_new),
+                                label: const Text('Apagar GPUs ahora'),
+                              ),
+                            ],
                           ],
                         ],
                       ),
-                      if (_authError != null) ...[
-                        const SizedBox(height: 12),
-                        SelectableText(
-                          _authError!,
-                          style: TextStyle(
-                            color: colorScheme.error,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                      if (_connectionReport != null) ...[
-                        const SizedBox(height: 12),
-                        SelectableText(_connectionReport!),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Control de GPUs de Reader',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Apagar GPU al terminar cada libro'),
-                        subtitle: const Text(
-                          'Solo apaga runtimes creados por Reader; nunca toca tus otros notebooks.',
-                        ),
-                        value: widget.appState.autoShutdownGpu,
-                        onChanged: (v) {
-                          setState(() => widget.appState.autoShutdownGpu = v);
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Runtimes propios activos: ${activeRuntimes.length}',
-                      ),
-                      if (activeRuntimes.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: colorScheme.error,
-                            foregroundColor: colorScheme.onError,
-                          ),
-                          onPressed: () async {
-                            final count = await widget.appState
-                                .shutdownAllOwnedRuntimes();
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('$count GPU(s) apagada(s).'),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.power_settings_new),
-                          label: const Text('Apagar GPUs ahora'),
-                        ),
-                      ],
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
               if (kDebugMode) ...[

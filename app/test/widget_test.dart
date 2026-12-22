@@ -23,11 +23,10 @@ void main() {
     expect(find.text('Tu biblioteca está vacía'), findsOneWidget);
     expect(find.text('Subir PDF'), findsOneWidget);
 
-    await tester.tap(find.text('Colab GPU'));
+    await tester.tap(find.text('Ajustes'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Ajustes de Motores TTS'), findsOneWidget);
-    expect(find.text('Kokoro-82M Local (Offline)'), findsOneWidget);
+    expect(find.text('Voz Offline (Kokoro)'), findsOneWidget);
     expect(find.byType(FilledButton), findsWidgets);
   });
 }

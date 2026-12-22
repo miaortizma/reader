@@ -74,6 +74,7 @@ class ReaderAppState extends ChangeNotifier {
   bool isLoading = true;
   bool isSigningIn = false;
   bool autoShutdownGpu = true;
+  bool showResourceMonitor = false;
   bool localKokoroReady = false;
   bool isDownloadingLocalModel = false;
   String? localModelStatus;
@@ -100,7 +101,13 @@ class ReaderAppState extends ChangeNotifier {
 
   Future<void> refreshLocalModelStatus() async {
     localKokoroReady = await kokoroModelManager.isModelReady();
-    notifyListeners();
+    _safeNotify();
+  }
+
+  void setShowResourceMonitor(bool value) {
+    if (showResourceMonitor == value) return;
+    showResourceMonitor = value;
+    _safeNotify();
   }
 
   Future<void> downloadLocalKokoroModel() async {

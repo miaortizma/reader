@@ -20,6 +20,7 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
   final _titleController = TextEditingController();
 
   File? _selectedFile;
+  String? _lastAutoTitle;
   TtsEngineOption _selectedEngine = TtsEngineOption.kokoroLocal;
   String _selectedLanguage = 'auto';
   String _selectedVoice = '';
@@ -39,11 +40,14 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
     );
     if (files.isEmpty || files.first.path == null) return;
     final file = File(files.first.path!);
+    final autoName = p.basenameWithoutExtension(file.path);
     setState(() {
       _selectedFile = file;
-      if (_titleController.text.trim().isEmpty) {
-        _titleController.text = p.basenameWithoutExtension(file.path);
+      final currentTitle = _titleController.text.trim();
+      if (currentTitle.isEmpty || currentTitle == _lastAutoTitle) {
+        _titleController.text = autoName;
       }
+      _lastAutoTitle = autoName;
     });
   }
 
@@ -109,51 +113,6 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
-              initialValue: _selectedLanguage,
-              decoration: const InputDecoration(
-                labelText: 'Idioma',
-                border: OutlineInputBorder(),
-              ),
-              items: const [
-                DropdownMenuItem(value: 'auto', child: Text('Detectar automáticamente')),
-                DropdownMenuItem(value: 'es', child: Text('Español')),
-                DropdownMenuItem(value: 'en', child: Text('English')),
-              ],
-              onChanged: (v) {
-                if (v != null) setState(() => _selectedLanguage = v);
-              },
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<TtsEngineOption>(
-              initialValue: _selectedEngine,
-              decoration: const InputDecoration(
-                labelText: 'Motor TTS',
-                border: OutlineInputBorder(),
-              ),
-              items: TtsEngineOption.values
-                  .map(
-                    (e) => DropdownMenuItem(
-                      value: e,
-                      child: Text(e.label),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) {
-                  setState(() {
-                    _selectedEngine = v;
-                    _selectedVoice = v.normalizeVoiceId(_selectedVoice);
-                  });
-                }
-              },
-            ),
-            const SizedBox(height: 6),
-            Text(
-              _selectedEngine.subtitle,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
               key: ValueKey('upload_voice_${_selectedEngine.id}'),
               initialValue: _selectedEngine.normalizeVoiceId(_selectedVoice),
               decoration: const InputDecoration(
@@ -171,6 +130,69 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
               onChanged: (v) {
                 if (v != null) setState(() => _selectedVoice = v);
               },
+            ),
+            const SizedBox(height: 8),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Opciones avanzadas'),
+              subtitle: Text(
+                '${_selectedEngine.label} • ${_selectedLanguage == 'auto' ? 'Idioma automático' : _selectedLanguage.toUpperCase()}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              children: [
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: _selectedLanguage,
+                  decoration: const InputDecoration(
+                    labelText: 'Idioma',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'auto',
+                      child: Text('Detectar automáticamente'),
+                    ),
+                    DropdownMenuItem(value: 'es', child: Text('Español')),
+                    DropdownMenuItem(value: 'en', child: Text('English')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedLanguage = v);
+                  },
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<TtsEngineOption>(
+                  initialValue: _selectedEngine,
+                  decoration: const InputDecoration(
+                    labelText: 'Motor de voz',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: TtsEngineOption.values
+                      .map(
+                        (e) => DropdownMenuItem(
+                          value: e,
+                          child: Text(e.label),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() {
+                        _selectedEngine = v;
+                        _selectedVoice = v.normalizeVoiceId(_selectedVoice);
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _selectedEngine.subtitle,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
             ),
             const SizedBox(height: 8),
             SwitchListTile(

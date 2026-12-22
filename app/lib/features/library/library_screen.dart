@@ -22,16 +22,6 @@ class LibraryScreen extends StatelessWidget {
         return Scaffold(
           appBar: AppBar(
             title: const Text('Reader — Audiolibros'),
-            actions: [
-              IconButton(
-                onPressed: () {
-                  appState.refreshBooks();
-                  appState.refreshActiveOwnedRuntimes();
-                },
-                icon: const Icon(Icons.refresh),
-                tooltip: 'Actualizar',
-              ),
-            ],
           ),
           body: Column(
             children: [
@@ -41,7 +31,7 @@ class LibraryScreen extends StatelessWidget {
                       Theme.of(context).colorScheme.errorContainer,
                   leading: const Icon(Icons.memory),
                   content: Text(
-                    'GPU Colab activa (${activeRuntimes.length}). Apágala si no estás convirtiendo para no gastar cuotas.',
+                    'GPU Colab activa (${activeRuntimes.length}). Apágala si no estás convirtiendo.',
                   ),
                   actions: [
                     TextButton(
@@ -58,6 +48,72 @@ class LibraryScreen extends StatelessWidget {
                       child: const Text('Apagar ahora'),
                     ),
                   ],
+                ),
+              if (!appState.localKokoroReady && !appState.isLoading)
+                Card(
+                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  color: Theme.of(context).colorScheme.primaryContainer,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.download_for_offline_outlined,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onPrimaryContainer,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                appState.isDownloadingLocalModel
+                                    ? (appState.localModelStatus ??
+                                        'Descargando voz offline...')
+                                    : 'Descarga la voz offline (~132 MB) para escuchar tus PDFs sin internet.',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimaryContainer,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (appState.isDownloadingLocalModel) ...[
+                          const SizedBox(height: 10),
+                          LinearProgressIndicator(
+                            value: appState.localModelProgress,
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 10),
+                          FilledButton.icon(
+                            onPressed: () {
+                              appState.downloadLocalKokoroModel().catchError((
+                                Object e,
+                              ) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Error descargando voz: $e'),
+                                    ),
+                                  );
+                                }
+                              });
+                            },
+                            icon: const Icon(Icons.download, size: 18),
+                            label: const Text('Descargar ahora'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
                 ),
               if (appState.conversionService.isRunning && activeProgress != null)
                 Card(
@@ -119,23 +175,42 @@ class LibraryScreen extends StatelessWidget {
                               ),
                               const SizedBox(height: 6),
                               const Text(
-                                'Sube un PDF y conviértelo a audio 100% offline en tu celular con Kokoro-82M (o usa Google Colab GPU).',
+                                'Convierte tus PDFs en audiolibros 100% privados y sin internet.',
                                 textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 18),
+                              FilledButton.icon(
+                                onPressed: () {
+                                  showModalBottomSheet<BookRecord>(
+                                    context: context,
+                                    isScrollControlled: true,
+                                    builder: (_) =>
+                                        UploadPdfSheet(appState: appState),
+                                  );
+                                },
+                                icon: const Icon(Icons.picture_as_pdf_outlined),
+                                label: const Text('Elegir mi primer PDF'),
                               ),
                             ],
                           ),
                         ),
                       )
-                    : ListView.builder(
-                        padding: const EdgeInsets.all(12),
-                        itemCount: books.length,
-                        itemBuilder: (context, index) {
-                          final book = books[index];
-                          return _BookCard(
-                            book: book,
-                            appState: appState,
-                          );
+                    : RefreshIndicator(
+                        onRefresh: () async {
+                          await appState.refreshBooks();
+                          await appState.refreshActiveOwnedRuntimes();
                         },
+                        child: ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                          itemCount: books.length,
+                          itemBuilder: (context, index) {
+                            final book = books[index];
+                            return _BookCard(
+                              book: book,
+                              appState: appState,
+                            );
+                          },
+                        ),
                       ),
               ),
             ],
@@ -164,136 +239,208 @@ class _BookCard extends StatelessWidget {
   final ReaderAppState appState;
 
   String _statusLabel(BookStatus status) {
+    final pct = (book.progress * 100).round();
     return switch (status) {
-      BookStatus.queued => 'En cola',
+      BookStatus.queued => 'Listo para leer',
       BookStatus.preparing => 'Preparando PDF',
-      BookStatus.converting =>
-        'Convirtiendo (${book.completedBatches}/${book.totalBatches})',
-      BookStatus.ready => 'Listo offline (${book.completedBatches} lotes)',
-      BookStatus.paused =>
-        'Pausado (${book.completedBatches}/${book.totalBatches})',
+      BookStatus.converting => 'Generando audio • $pct%',
+      BookStatus.ready => 'Listo offline • 100%',
+      BookStatus.paused => 'Pausado • $pct%',
       BookStatus.error => 'Error',
     };
+  }
+
+  String _initials(String title) {
+    final words = title.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+    if (words.isEmpty) return 'R';
+    if (words.length == 1) return words.first.substring(0, 1).toUpperCase();
+    return '${words[0][0]}${words[1][0]}'.toUpperCase();
+  }
+
+  void _openBook(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlayerScreen(
+          appState: appState,
+          book: book,
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final canConvert =
         !appState.conversionService.isRunning && book.status != BookStatus.ready;
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    book.title,
-                    style: Theme.of(context).textTheme.titleMedium,
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openBook(context),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      _initials(book.title),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: colorScheme.onPrimaryContainer,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
-                ),
-                PopupMenuButton<String>(
-                  onSelected: (value) async {
-                    if (value == 'settings') {
-                      if (appState.conversionService.isRunning) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Pausa la conversión actual antes de cambiar los ajustes.',
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          book.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${_statusLabel(book.status)} • ${book.language.toUpperCase()}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    onSelected: (value) async {
+                      if (value == 'settings') {
+                        if (appState.conversionService.isRunning) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Pausa la conversión actual antes de cambiar los ajustes.',
+                              ),
                             ),
+                          );
+                          return;
+                        }
+                        await showModalBottomSheet<void>(
+                          context: context,
+                          isScrollControlled: true,
+                          builder: (_) => _EditBookSettingsSheet(
+                            appState: appState,
+                            book: book,
                           ),
                         );
-                        return;
+                      } else if (value == 'delete') {
+                        final confirm = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('¿Eliminar libro?'),
+                            content: Text(
+                              'Se eliminará "${book.title}", sus audios generados y tu progreso de lectura.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.of(ctx).pop(false),
+                                child: const Text('Cancelar'),
+                              ),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: colorScheme.error,
+                                  foregroundColor: colorScheme.onError,
+                                ),
+                                onPressed: () => Navigator.of(ctx).pop(true),
+                                child: const Text('Eliminar'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirm == true) {
+                          await appState.deleteBook(book);
+                        }
                       }
-                      await showModalBottomSheet<void>(
-                        context: context,
-                        isScrollControlled: true,
-                        builder: (_) => _EditBookSettingsSheet(
-                          appState: appState,
-                          book: book,
-                        ),
-                      );
-                    } else if (value == 'delete') {
-                      await appState.deleteBook(book);
-                    }
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'settings',
-                      child: Text('Configurar lectura'),
-                    ),
-                    PopupMenuItem(value: 'delete', child: Text('Eliminar')),
-                  ],
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'settings',
+                        child: Text('Configurar lectura'),
+                      ),
+                      PopupMenuItem(value: 'delete', child: Text('Eliminar')),
+                    ],
+                  ),
+                ],
+              ),
+              if (book.errorMessage != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  book.errorMessage!,
+                  style: TextStyle(
+                    color: colorScheme.error,
+                    fontSize: 12,
+                  ),
                 ),
               ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${_statusLabel(book.status)} • ${TtsEngineOption.fromId(book.ttsEngine).label} • ${book.language.toUpperCase()}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            if (book.errorMessage != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                book.errorMessage!,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.error,
-                  fontSize: 12,
+              if (book.totalBatches > 0 && book.status != BookStatus.ready) ...[
+                const SizedBox(height: 10),
+                LinearProgressIndicator(
+                  value: book.progress,
+                  borderRadius: BorderRadius.circular(4),
                 ),
-              ),
-            ],
-            if (book.totalBatches > 0 && book.status != BookStatus.ready) ...[
-              const SizedBox(height: 8),
-              LinearProgressIndicator(value: book.progress),
-            ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => PlayerScreen(
-                          appState: appState,
-                          book: book,
+              ],
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _openBook(context),
+                      icon: Icon(
+                        book.hasPlayableAudio
+                            ? Icons.play_arrow
+                            : Icons.menu_book_outlined,
+                      ),
+                      label: Text(
+                        book.hasPlayableAudio ? 'Escuchar' : 'Contenido',
+                      ),
+                    ),
+                  ),
+                  if (canConvert) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          appState.startConversion(book).catchError((Object e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Error: $e')),
+                              );
+                            }
+                          });
+                        },
+                        icon: const Icon(Icons.bolt),
+                        label: Text(
+                          book.completedBatches > 0 ? 'Reanudar' : 'Convertir',
                         ),
                       ),
-                    );
-                  },
-                  icon: Icon(
-                    book.hasPlayableAudio
-                        ? Icons.play_arrow
-                        : Icons.menu_book_outlined,
-                  ),
-                  label: Text(
-                    book.hasPlayableAudio ? 'Escuchar' : 'Contenido',
-                  ),
-                ),
-                if (canConvert)
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      appState.startConversion(book).catchError((Object e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Error: $e')),
-                          );
-                        }
-                      });
-                    },
-                    icon: const Icon(Icons.bolt),
-                    label: Text(
-                      book.completedBatches > 0 ? 'Reanudar' : 'Convertir',
                     ),
-                  ),
-              ],
-            ),
-          ],
+                  ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

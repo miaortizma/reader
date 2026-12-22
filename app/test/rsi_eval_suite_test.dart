@@ -3,6 +3,7 @@ import 'package:reader/core/local_tts/english_phonemizer.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
 import 'package:reader/data/models/book_models.dart';
+import 'package:reader/features/player/player_screen.dart';
 import 'package:reader/services/audio_player_service.dart';
 
 /// Automated RSI (Recursive Self-Improvement) regression & quality eval suite.
@@ -169,6 +170,18 @@ void main() {
           reason: 'Playlist drifted after jumping to batch $idx',
         );
       }
+    });
+  });
+
+  group('RSI Eval — Weighted Karaoke Word Timing', () {
+    test('allocates proportionally more time to long words and punctuation pauses', () {
+      final words = ['A', 'in', 'electroencephalography,', 'and', 'extraordinary.'];
+      // At 50% of audio duration, uniform indexing would already be on word 2/3,
+      // while weighted timing stays on the long word "electroencephalography," (idx 2).
+      expect(PlayerScreen.computeActiveKaraokeWordIndex(words, 0.02), 0);
+      expect(PlayerScreen.computeActiveKaraokeWordIndex(words, 0.35), 2);
+      expect(PlayerScreen.computeActiveKaraokeWordIndex(words, 0.55), 2);
+      expect(PlayerScreen.computeActiveKaraokeWordIndex(words, 0.90), 4);
     });
   });
 }

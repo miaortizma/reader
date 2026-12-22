@@ -59,26 +59,26 @@ class _ReaderAppState extends State<ReaderApp> {
         ),
         useMaterial3: true,
       ),
-      builder: (context, child) {
-        return Column(
+      home: Scaffold(
+        body: Column(
           children: [
-            OfflineStatusBar(appState: _appState),
+            OfflineStatusBar(
+              appState: _appState,
+              onPendingModelTap: () => setState(() => _tabIndex = 1),
+            ),
             Expanded(
               child: MediaQuery.removePadding(
                 context: context,
                 removeTop: true,
-                child: child ?? const SizedBox.shrink(),
+                child: IndexedStack(
+                  index: _tabIndex,
+                  children: [
+                    LibraryScreen(appState: _appState),
+                    SettingsScreen(appState: _appState),
+                  ],
+                ),
               ),
             ),
-          ],
-        );
-      },
-      home: Scaffold(
-        body: IndexedStack(
-          index: _tabIndex,
-          children: [
-            LibraryScreen(appState: _appState),
-            SettingsScreen(appState: _appState),
           ],
         ),
         bottomNavigationBar: NavigationBar(
@@ -91,9 +91,9 @@ class _ReaderAppState extends State<ReaderApp> {
               label: 'Biblioteca',
             ),
             NavigationDestination(
-              icon: Icon(Icons.memory_outlined),
-              selectedIcon: Icon(Icons.memory),
-              label: 'Colab GPU',
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Ajustes',
             ),
           ],
         ),

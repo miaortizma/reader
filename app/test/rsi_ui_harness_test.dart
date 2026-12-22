@@ -135,9 +135,9 @@ void main() {
         // Dismiss popup menu barrier inside Navigator, then switch to Settings tab.
         await tester.tapAt(const Offset(20, 400));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Colab GPU'));
+        await tester.tap(find.text('Ajustes'));
         await tester.pumpAndSettle();
-        expect(find.text('Ajustes de Motores TTS'), findsOneWidget);
+        expect(find.text('Voz Offline (Kokoro)'), findsOneWidget);
         await capturePng(tester, captureKey, 'settings_${entry.$2}.png');
       });
     }
@@ -150,7 +150,7 @@ void main() {
 
       await tester.pumpWidget(ReaderApp(appState: state));
       await tester.pumpAndSettle();
-      expect(find.text('OFFLINE • Modelo pendiente'), findsOneWidget);
+      expect(find.text('OFFLINE • Toca para descargar voz'), findsOneWidget);
 
       state.localKokoroReady = true;
       state.notifyListeners();
