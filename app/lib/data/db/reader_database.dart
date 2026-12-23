@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 3;
+  static const _dbVersion = 4;
 
   Database? _db;
 
@@ -36,6 +36,14 @@ class ReaderDatabase implements OwnedRuntimeStore {
           await db.execute(
             "ALTER TABLE books ADD COLUMN toc_json TEXT NOT NULL DEFAULT ''",
           );
+        }
+        if (oldVersion < 4) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS app_prefs (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            )
+          ''');
         }
       },
     );
@@ -84,6 +92,13 @@ class ReaderDatabase implements OwnedRuntimeStore {
         runtime_name TEXT PRIMARY KEY,
         accelerator TEXT,
         created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS app_prefs (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
       )
     ''');
   }
@@ -246,6 +261,36 @@ class ReaderDatabase implements OwnedRuntimeStore {
       'owned_runtimes',
       where: 'runtime_name = ?',
       whereArgs: [runtimeName],
+    );
+  }
+
+  // --- App-wide persistent preferences ---
+
+  Future<void> _ensurePrefsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS app_prefs (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
+  }
+
+  Future<Map<String, String>> getAllPrefs() async {
+    final db = await database;
+    await _ensurePrefsTable(db);
+    final rows = await db.query('app_prefs');
+    return {
+      for (final r in rows) r['key'] as String: r['value'] as String,
+    };
+  }
+
+  Future<void> setPref(String key, String value) async {
+    final db = await database;
+    await _ensurePrefsTable(db);
+    await db.insert(
+      'app_prefs',
+      {'key': key, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 }

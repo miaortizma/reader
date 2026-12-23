@@ -17,6 +17,25 @@ import 'data/models/book_models.dart';
 import 'services/audio_player_service.dart';
 import 'services/conversion_service.dart';
 
+enum AppThemeOption {
+  system('system', 'Sistema'),
+  light('light', 'Claro'),
+  sepia('sepia', 'Sepia'),
+  dark('dark', 'Oscuro'),
+  amoled('amoled', 'AMOLED');
+
+  const AppThemeOption(this.id, this.label);
+  final String id;
+  final String label;
+
+  static AppThemeOption fromId(String? id) {
+    return AppThemeOption.values.firstWhere(
+      (e) => e.id == id,
+      orElse: () => AppThemeOption.system,
+    );
+  }
+}
+
 class ReaderAppState extends ChangeNotifier {
   ReaderAppState({
     ReaderDatabase? db,
@@ -75,6 +94,9 @@ class ReaderAppState extends ChangeNotifier {
   bool isSigningIn = false;
   bool autoShutdownGpu = true;
   bool showResourceMonitor = false;
+  AppThemeOption appTheme = AppThemeOption.system;
+  double readerFontSize = 20.0;
+  bool readerUseSerif = true;
   bool localKokoroReady = false;
   bool isDownloadingLocalModel = false;
   String? localModelStatus;
@@ -87,6 +109,18 @@ class ReaderAppState extends ChangeNotifier {
       authConfig = await authService.loadConfig();
       credentials = await authService.loadCredentials();
       localKokoroReady = await kokoroModelManager.isModelReady();
+      final prefs = await db.getAllPrefs();
+      appTheme = AppThemeOption.fromId(prefs['app_theme']);
+      final savedFont = double.tryParse(prefs['reader_font_size'] ?? '');
+      if (savedFont != null) {
+        readerFontSize = savedFont.clamp(16.0, 28.0);
+      }
+      if (prefs.containsKey('reader_use_serif')) {
+        readerUseSerif = prefs['reader_use_serif'] == 'true';
+      }
+      if (prefs.containsKey('show_resource_monitor')) {
+        showResourceMonitor = prefs['show_resource_monitor'] == 'true';
+      }
       books = await db.listBooks();
       if (credentials != null) {
         await refreshActiveOwnedRuntimes();
@@ -108,6 +142,37 @@ class ReaderAppState extends ChangeNotifier {
     if (showResourceMonitor == value) return;
     showResourceMonitor = value;
     _safeNotify();
+    unawaited(_persistPref('show_resource_monitor', value.toString()));
+  }
+
+  void setAppTheme(AppThemeOption theme) {
+    if (appTheme == theme) return;
+    appTheme = theme;
+    _safeNotify();
+    unawaited(_persistPref('app_theme', theme.id));
+  }
+
+  void setReaderFontSize(double size) {
+    final clamped = size.clamp(16.0, 28.0);
+    if ((readerFontSize - clamped).abs() < 0.01) return;
+    readerFontSize = clamped;
+    _safeNotify();
+    unawaited(_persistPref('reader_font_size', clamped.toStringAsFixed(1)));
+  }
+
+  void setReaderUseSerif(bool useSerif) {
+    if (readerUseSerif == useSerif) return;
+    readerUseSerif = useSerif;
+    _safeNotify();
+    unawaited(_persistPref('reader_use_serif', useSerif.toString()));
+  }
+
+  Future<void> _persistPref(String key, String value) async {
+    try {
+      await db.setPref(key, value);
+    } catch (_) {
+      // Non-fatal in headless test stubs without a backing DB.
+    }
   }
 
   Future<void> downloadLocalKokoroModel() async {

@@ -7,6 +7,7 @@ import 'package:reader/app_state.dart';
 import 'package:reader/data/db/reader_database.dart';
 import 'package:reader/data/models/book_models.dart';
 import 'package:reader/features/player/player_screen.dart';
+import 'package:reader/main.dart';
 import 'package:reader/services/audio_player_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -372,8 +373,12 @@ void main() {
               home: PlayerScreen(appState: appState, book: book),
             ),
           );
-          await Future<void>.delayed(const Duration(milliseconds: 40));
-          await tester.pump();
+          for (var i = 0;
+              i < 40 && find.text('Chapter 2: Red Coast').evaluate().isEmpty;
+              i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await tester.pump();
+          }
 
           // Tap pending "Chapter 2: Red Coast" in the interactive TOC.
           expect(find.text('Chapter 2: Red Coast'), findsOneWidget);
@@ -877,6 +882,55 @@ void main() {
           await tester.pumpAndSettle();
           expect(controller.offset, greaterThan(beforeTapOffset + 50.0));
           expect(find.text('Volver al audio'), findsNothing);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 7: theme, font size, and serif preferences persist in SQLite and apply app-wide',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          appState.setAppTheme(AppThemeOption.sepia);
+          appState.setReaderFontSize(24.0);
+          appState.setReaderUseSerif(false);
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+
+          // Verify SQLite persistence across cold reload.
+          final prefs = await db.getAllPrefs();
+          expect(prefs['app_theme'], 'sepia');
+          expect(prefs['reader_font_size'], '24.0');
+          expect(prefs['reader_use_serif'], 'false');
+
+          // Verify ReaderApp applies full Sepia palette app-wide (warm brown, not blue).
+          await tester.pumpWidget(ReaderApp(appState: appState));
+          await tester.pumpAndSettle();
+
+          final matApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+          expect(matApp.themeMode, ThemeMode.light);
+          expect(matApp.theme?.scaffoldBackgroundColor, const Color(0xFFF4ECD8));
+          expect(matApp.theme?.colorScheme.primary, const Color(0xFF7A4B22));
+
+          // Switch to AMOLED and confirm pure black scaffold.
+          appState.setAppTheme(AppThemeOption.amoled);
+          await tester.pumpAndSettle();
+          final amoledApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+          expect(amoledApp.themeMode, ThemeMode.dark);
+          expect(
+            amoledApp.darkTheme?.scaffoldBackgroundColor,
+            const Color(0xFF000000),
+          );
 
           await tester.pumpWidget(const SizedBox.shrink());
           await Future<void>.delayed(const Duration(milliseconds: 20));

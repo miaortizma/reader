@@ -6,8 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../app_state.dart';
 import '../../data/models/book_models.dart';
 
-enum _ReaderTheme { system, sepia, amoled }
-
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
     super.key,
@@ -72,12 +70,12 @@ class _PlayerScreenState extends State<PlayerScreen>
   String? _error;
   double _speed = 1.0;
   double? _dragValueMs;
-  double _fontSize = 20.0;
-  bool _useSerif = true;
   bool _focusMode = false;
-  _ReaderTheme _readerTheme = _ReaderTheme.system;
   Timer? _sleepTimer;
   int? _sleepMinutesRemaining;
+
+  double get _fontSize => widget.appState.readerFontSize;
+  bool get _useSerif => widget.appState.readerUseSerif;
   bool _showSectionsView = false;
   bool _showAllBatches = false;
   final TextEditingController _searchController = TextEditingController();
@@ -210,10 +208,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                     max: 28,
                     divisions: 12,
                     onChanged: (v) {
-                      setState(() {
-                        _fontSize = v;
-                        _lastAutoScrolledBatchIndex = null;
-                      });
+                      widget.appState.setReaderFontSize(v);
+                      setState(() => _lastAutoScrolledBatchIndex = null);
                       setSheetState(() {});
                     },
                   ),
@@ -227,36 +223,28 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ],
                     selected: {_useSerif},
                     onSelectionChanged: (sel) {
-                      setState(() {
-                        _useSerif = sel.first;
-                        _lastAutoScrolledBatchIndex = null;
-                      });
+                      widget.appState.setReaderUseSerif(sel.first);
+                      setState(() => _lastAutoScrolledBatchIndex = null);
                       setSheetState(() {});
                     },
                   ),
                   const SizedBox(height: 12),
-                  const Text('Tema del lector'),
+                  const Text('Tema de la app'),
                   const SizedBox(height: 8),
-                  SegmentedButton<_ReaderTheme>(
-                    segments: const [
-                      ButtonSegment(
-                        value: _ReaderTheme.system,
-                        label: Text('Sistema'),
-                      ),
-                      ButtonSegment(
-                        value: _ReaderTheme.sepia,
-                        label: Text('Sepia'),
-                      ),
-                      ButtonSegment(
-                        value: _ReaderTheme.amoled,
-                        label: Text('AMOLED'),
-                      ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final option in AppThemeOption.values)
+                        ChoiceChip(
+                          label: Text(option.label),
+                          selected: widget.appState.appTheme == option,
+                          onSelected: (_) {
+                            widget.appState.setAppTheme(option);
+                            setSheetState(() {});
+                          },
+                        ),
                     ],
-                    selected: {_readerTheme},
-                    onSelectionChanged: (sel) {
-                      setState(() => _readerTheme = sel.first);
-                      setSheetState(() {});
-                    },
                   ),
                   const SizedBox(height: 16),
                   const Text('Temporizador de apagado'),
@@ -627,18 +615,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     final hideAppBar = (isLandscape && showReaderContent) ||
         (_focusMode && showReaderContent);
 
-    final Color? readerBg = switch (_readerTheme) {
-      _ReaderTheme.system => null,
-      _ReaderTheme.sepia => const Color(0xFFF5ECD7),
-      _ReaderTheme.amoled => const Color(0xFF000000),
-    };
-
-    final readerFg = _readerTheme == _ReaderTheme.sepia
-        ? const Color(0xFF2B2118)
-        : _readerTheme == _ReaderTheme.amoled
-        ? const Color(0xFFEAEAEA)
-        : null;
-
     Widget buildMainContent() {
       if (_loading) {
         return const Center(
@@ -740,12 +716,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
 
     return Scaffold(
-      backgroundColor: readerBg,
       appBar: hideAppBar
           ? null
           : AppBar(
-              backgroundColor: readerBg,
-              foregroundColor: readerFg,
               title: Text(widget.book.title),
               actions: [
                 if (_sleepMinutesRemaining != null)
@@ -1160,11 +1133,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: colorScheme.primaryContainer.withAlpha(110),
+        color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colorScheme.primary.withAlpha(90), width: 1),
+        border: Border.all(
+          color: colorScheme.primary.withAlpha(125),
+          width: 1.2,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1195,8 +1171,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ? batch.fullText
                   : 'Preparando lectura...',
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                fontSize: 21,
-                height: 1.55,
+                fontSize: _fontSize + 1,
+                fontFamily: _useSerif ? 'serif' : null,
+                height: 1.6,
+                color: _readerTextColor(context),
               ),
             )
           else
@@ -1253,12 +1231,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Color _readerTextColor(BuildContext context, {int alpha = 255}) {
-    final base = switch (_readerTheme) {
-      _ReaderTheme.system => Theme.of(context).colorScheme.onSurface,
-      _ReaderTheme.sepia => const Color(0xFF2B2118),
-      _ReaderTheme.amoled => const Color(0xFFEAEAEA),
-    };
-    return base.withAlpha(alpha);
+    return Theme.of(context).colorScheme.onSurface.withAlpha(alpha);
   }
 
   Widget _buildHighlightedWords(
@@ -1301,14 +1274,15 @@ class _PlayerScreenState extends State<PlayerScreen>
               text: words[i],
               style: i == activeWordIdx
                   ? baseStyle?.copyWith(
-                      backgroundColor: colorScheme.primary.withAlpha(55),
-                      color: colorScheme.primary,
+                      backgroundColor: colorScheme.primaryContainer,
+                      color: colorScheme.onPrimaryContainer,
                       decoration: TextDecoration.underline,
                       decorationColor: colorScheme.primary,
+                      decorationThickness: 1.8,
                     )
                   : i < activeWordIdx
                   ? baseStyle?.copyWith(
-                      color: _readerTextColor(context, alpha: 205),
+                      color: _readerTextColor(context, alpha: 185),
                     )
                   : baseStyle,
             ),
@@ -1751,9 +1725,17 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Widget _buildCompactControls(BuildContext context, AudioPlayer player) {
-    return Material(
-      elevation: 4,
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
+    final colorScheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        border: Border(
+          top: BorderSide(
+            color: colorScheme.outlineVariant.withAlpha(140),
+            width: 1,
+          ),
+        ),
+      ),
       child: SafeArea(
         top: false,
         child: Padding(
