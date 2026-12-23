@@ -123,13 +123,14 @@ void main() {
         // Persistent Offline Status Bar is always visible at the top.
         expect(find.text('MODO OFFLINE'), findsOneWidget);
         expect(find.text('The Three-Body Problem'), findsOneWidget);
-        expect(find.text('Contenido'), findsOneWidget);
+        expect(find.text('Abrir'), findsOneWidget);
         await capturePng(tester, captureKey, 'library_${entry.$2}.png');
 
-        // Open book contextual menu and verify Configurar lectura + Eliminar.
+        // Open book contextual menu and verify Configurar lectura + Estadísticas técnicas + Eliminar.
         await tester.tap(find.byType(PopupMenuButton<String>).first);
         await tester.pumpAndSettle();
         expect(find.text('Configurar lectura'), findsOneWidget);
+        expect(find.text('Estadísticas técnicas'), findsOneWidget);
         expect(find.text('Eliminar'), findsOneWidget);
 
         // Dismiss popup menu barrier inside Navigator, then switch to Settings tab.

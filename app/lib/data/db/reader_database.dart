@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 4;
+  static const _dbVersion = 5;
 
   Database? _db;
 
@@ -45,6 +45,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
             )
           ''');
         }
+        if (oldVersion < 5) {
+          await _ensureReadingProgressColumns(db);
+        }
       },
     );
     return _db!;
@@ -64,6 +67,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         completed_batches INTEGER NOT NULL DEFAULT 0,
         last_batch_index INTEGER NOT NULL DEFAULT 0,
         last_position_ms INTEGER NOT NULL DEFAULT 0,
+        furthest_batch_index INTEGER NOT NULL DEFAULT 0,
+        furthest_position_ms INTEGER NOT NULL DEFAULT 0,
+        last_read_at TEXT,
         error_message TEXT,
         toc_json TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
@@ -103,8 +109,37 @@ class ReaderDatabase implements OwnedRuntimeStore {
     ''');
   }
 
+  bool _checkedProgressColumns = false;
+
+  Future<void> _ensureReadingProgressColumns(Database db) async {
+    if (_checkedProgressColumns) return;
+    final cols = await db.rawQuery('PRAGMA table_info(books)');
+    final names = cols.map((c) => c['name'] as String).toSet();
+    if (!names.contains('furthest_batch_index')) {
+      await db.execute(
+        'ALTER TABLE books ADD COLUMN furthest_batch_index INTEGER NOT NULL DEFAULT 0',
+      );
+      await db.execute(
+        'UPDATE books SET furthest_batch_index = last_batch_index',
+      );
+    }
+    if (!names.contains('furthest_position_ms')) {
+      await db.execute(
+        'ALTER TABLE books ADD COLUMN furthest_position_ms INTEGER NOT NULL DEFAULT 0',
+      );
+      await db.execute(
+        'UPDATE books SET furthest_position_ms = last_position_ms',
+      );
+    }
+    if (!names.contains('last_read_at')) {
+      await db.execute('ALTER TABLE books ADD COLUMN last_read_at TEXT');
+    }
+    _checkedProgressColumns = true;
+  }
+
   Future<void> upsertBook(BookRecord book) async {
     final db = await database;
+    await _ensureReadingProgressColumns(db);
     await db.insert(
       'books',
       book.toMap(),
@@ -140,7 +175,11 @@ class ReaderDatabase implements OwnedRuntimeStore {
 
   Future<List<BookRecord>> listBooks() async {
     final db = await database;
-    final rows = await db.query('books', orderBy: 'updated_at DESC');
+    await _ensureReadingProgressColumns(db);
+    final rows = await db.query(
+      'books',
+      orderBy: 'COALESCE(last_read_at, updated_at) DESC',
+    );
     return rows.map(BookRecord.fromMap).toList();
   }
 
@@ -168,12 +207,59 @@ class ReaderDatabase implements OwnedRuntimeStore {
     required int positionMs,
   }) async {
     final db = await database;
+    await _ensureReadingProgressColumns(db);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final rows = await db.query(
+      'books',
+      columns: ['furthest_batch_index', 'furthest_position_ms'],
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+    var furthestBatch = batchIndex;
+    var furthestPos = positionMs;
+    if (rows.isNotEmpty) {
+      final existingBatch = (rows.first['furthest_batch_index'] as int?) ?? 0;
+      final existingPos = (rows.first['furthest_position_ms'] as int?) ?? 0;
+      if (existingBatch > batchIndex ||
+          (existingBatch == batchIndex && existingPos > positionMs)) {
+        // Keep the automatic furthest bookmark intact when the user jumps back
+        // to re-read an earlier section.
+        furthestBatch = existingBatch;
+        furthestPos = existingPos;
+      }
+    }
     await db.update(
       'books',
       {
         'last_batch_index': batchIndex,
         'last_position_ms': positionMs,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
+        'furthest_batch_index': furthestBatch,
+        'furthest_position_ms': furthestPos,
+        'last_read_at': nowIso,
+        'updated_at': nowIso,
+      },
+      where: 'id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
+  /// Manually moves the user's automatic reading bookmark forward OR backward
+  /// (e.g. "Fijar mi progreso aquí" after falling asleep or reading on paper).
+  Future<void> setFurthestBookmark(
+    String bookId, {
+    required int batchIndex,
+    int positionMs = 0,
+  }) async {
+    final db = await database;
+    await _ensureReadingProgressColumns(db);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await db.update(
+      'books',
+      {
+        'furthest_batch_index': batchIndex,
+        'furthest_position_ms': positionMs,
+        'last_read_at': nowIso,
+        'updated_at': nowIso,
       },
       where: 'id = ?',
       whereArgs: [bookId],

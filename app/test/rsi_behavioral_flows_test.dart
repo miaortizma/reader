@@ -938,5 +938,107 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 8: dual-position reading progress preserves furthest bookmark on back-navigation and allows manual override',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 23);
+
+          final book = BookRecord(
+            id: 'book-dual-progress',
+            title: 'Dune',
+            pdfLocalPath: '/tmp/dune.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 20,
+            completedBatches: 20,
+            lastBatchIndex: 0,
+            furthestBatchIndex: 0,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 19,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 20; i++)
+              AudioBatchRecord(
+                bookId: 'book-dual-progress',
+                batchIndex: i,
+                chapterIndex: 0,
+                chapterTitle: 'Chapter 1',
+                localAudioPath: '/tmp/dune_$i.wav',
+                durationSec: 5.0,
+                status: 'done',
+                previewText: 'Dune paragraph $i.',
+              ),
+          ]);
+
+          // 1. Reading forward to batch 14 advances both current and furthest.
+          await db.updatePlaybackPosition(
+            book.id,
+            batchIndex: 14,
+            positionMs: 2500,
+          );
+          var reloaded = (await db.getBook(book.id))!;
+          expect(reloaded.lastBatchIndex, 14);
+          expect(reloaded.furthestBatchIndex, 14);
+          expect((reloaded.readingProgress * 100).round(), 75);
+
+          // 2. Jumping back to batch 2 to re-read preserves furthest == 14!
+          await db.updatePlaybackPosition(
+            book.id,
+            batchIndex: 2,
+            positionMs: 500,
+          );
+          reloaded = (await db.getBook(book.id))!;
+          expect(reloaded.lastBatchIndex, 2);
+          expect(reloaded.furthestBatchIndex, 14);
+
+          // 3. PlayerScreen shows "Volver a tu marca (75%)" pill when browsing earlier.
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: reloaded),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          expect(find.text('Volver a tu marca (75%)'), findsOneWidget);
+
+          // 4. Manual override ("Fijar mi progreso aquí") moves furthest backward to batch 2.
+          await appState.setFurthestBookmark(book.id, batchIndex: 2);
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          await tester.pumpAndSettle();
+
+          reloaded = (await db.getBook(book.id))!;
+          expect(reloaded.furthestBatchIndex, 2);
+          expect((reloaded.readingProgress * 100).round(), 15);
+          expect(find.text('Volver a tu marca (75%)'), findsNothing);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
   });
 }

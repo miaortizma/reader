@@ -20,6 +20,7 @@ class AudioPlayerService {
   StreamSubscription<Duration>? _positionSub;
   StreamSubscription<int?>? _indexSub;
   DateTime _lastSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _pausedAt;
   bool _sessionConfigured = false;
   Future<void> _opChain = Future<void>.value();
 
@@ -188,9 +189,18 @@ class AudioPlayerService {
 
   Future<void> togglePlayPause() async {
     if (_player.playing) {
+      _pausedAt = DateTime.now();
       await _player.pause();
       await _persistCheckpoint(_player.position);
     } else {
+      // Smart resume rewind: if paused for > 5 minutes, step back 2 seconds so
+      // the listener immediately regains sentence context.
+      if (_pausedAt != null &&
+          DateTime.now().difference(_pausedAt!) >= const Duration(minutes: 5)) {
+        final rewound = _player.position - const Duration(seconds: 2);
+        await _player.seek(rewound < Duration.zero ? Duration.zero : rewound);
+      }
+      _pausedAt = null;
       await _player.play();
     }
   }

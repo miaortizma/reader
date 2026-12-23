@@ -201,6 +201,9 @@ class BookRecord {
     this.completedBatches = 0,
     this.lastBatchIndex = 0,
     this.lastPositionMs = 0,
+    this.furthestBatchIndex = 0,
+    this.furthestPositionMs = 0,
+    this.lastReadAt,
     this.errorMessage,
     this.tocEntries = const [],
     required this.createdAt,
@@ -218,13 +221,48 @@ class BookRecord {
   final int completedBatches;
   final int lastBatchIndex;
   final int lastPositionMs;
+  final int furthestBatchIndex;
+  final int furthestPositionMs;
+  final DateTime? lastReadAt;
   final String? errorMessage;
   final List<TocEntry> tocEntries;
   final DateTime createdAt;
   final DateTime updatedAt;
 
+  /// Audio synthesis completion ratio (0..1) — shown only in technical stats
+  /// or while synthesis is actively running.
   double get progress =>
       totalBatches <= 0 ? 0.0 : (completedBatches / totalBatches).clamp(0.0, 1.0);
+
+  /// Highest batch index the user has read to (respecting manual bookmark
+  /// overrides and never regressing when re-reading earlier passages).
+  int get effectiveFurthestBatchIndex => furthestBatchIndex;
+
+  /// True reading progress (0..1) based on the user's automatic bookmark.
+  double get readingProgress {
+    if (totalBatches <= 0) return 0.0;
+    final hasStarted =
+        furthestBatchIndex > 0 ||
+        furthestPositionMs > 0 ||
+        lastBatchIndex > 0 ||
+        lastPositionMs > 0 ||
+        lastReadAt != null;
+    if (!hasStarted) return 0.0;
+    final idx = furthestBatchIndex > 0 ? furthestBatchIndex : lastBatchIndex;
+    return ((idx + 1) / totalBatches).clamp(0.0, 1.0);
+  }
+
+  /// Finds the most specific TOC entry title covering [batchIndex].
+  String? chapterTitleForBatch(int batchIndex) {
+    String? match;
+    for (final entry in tocEntries) {
+      if (batchIndex >= entry.startBatchIndex &&
+          batchIndex <= entry.endBatchIndex) {
+        match = entry.title;
+      }
+    }
+    return match;
+  }
 
   bool get hasPlayableAudio => completedBatches > 0;
 
@@ -238,6 +276,9 @@ class BookRecord {
     int? completedBatches,
     int? lastBatchIndex,
     int? lastPositionMs,
+    int? furthestBatchIndex,
+    int? furthestPositionMs,
+    DateTime? lastReadAt,
     String? errorMessage,
     bool clearError = false,
     List<TocEntry>? tocEntries,
@@ -255,6 +296,9 @@ class BookRecord {
       completedBatches: completedBatches ?? this.completedBatches,
       lastBatchIndex: lastBatchIndex ?? this.lastBatchIndex,
       lastPositionMs: lastPositionMs ?? this.lastPositionMs,
+      furthestBatchIndex: furthestBatchIndex ?? this.furthestBatchIndex,
+      furthestPositionMs: furthestPositionMs ?? this.furthestPositionMs,
+      lastReadAt: lastReadAt ?? this.lastReadAt,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       tocEntries: tocEntries ?? this.tocEntries,
       createdAt: createdAt,
@@ -274,6 +318,9 @@ class BookRecord {
     'completed_batches': completedBatches,
     'last_batch_index': lastBatchIndex,
     'last_position_ms': lastPositionMs,
+    'furthest_batch_index': furthestBatchIndex,
+    'furthest_position_ms': furthestPositionMs,
+    'last_read_at': lastReadAt?.toUtc().toIso8601String(),
     'error_message': errorMessage,
     'toc_json': TocEntry.encodeList(tocEntries),
     'created_at': createdAt.toUtc().toIso8601String(),
@@ -281,6 +328,8 @@ class BookRecord {
   };
 
   factory BookRecord.fromMap(Map<String, Object?> map) {
+    final lastBatch = (map['last_batch_index'] as int?) ?? 0;
+    final lastPos = (map['last_position_ms'] as int?) ?? 0;
     return BookRecord(
       id: map['id'] as String,
       title: map['title'] as String,
@@ -291,8 +340,13 @@ class BookRecord {
       status: BookStatus.fromName(map['status'] as String? ?? 'queued'),
       totalBatches: (map['total_batches'] as int?) ?? 0,
       completedBatches: (map['completed_batches'] as int?) ?? 0,
-      lastBatchIndex: (map['last_batch_index'] as int?) ?? 0,
-      lastPositionMs: (map['last_position_ms'] as int?) ?? 0,
+      lastBatchIndex: lastBatch,
+      lastPositionMs: lastPos,
+      furthestBatchIndex: (map['furthest_batch_index'] as int?) ?? lastBatch,
+      furthestPositionMs: (map['furthest_position_ms'] as int?) ?? lastPos,
+      lastReadAt: map['last_read_at'] != null
+          ? DateTime.tryParse(map['last_read_at'] as String)
+          : null,
       errorMessage: map['error_message'] as String?,
       tocEntries: TocEntry.decodeList(map['toc_json'] as String? ?? ''),
       createdAt:

@@ -83,6 +83,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   final Set<int> _expandedTocIndices = {};
   int? _pendingAutoPlayBatchIndex;
   int? _viewingBatchIndex;
+  int _furthestBatchIndex = 0;
   bool _syncInProgress = false;
   bool _syncPending = false;
 
@@ -315,6 +316,63 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  Future<void> _setAutomaticBookmarkHere(AudioBatchRecord batch) async {
+    await widget.appState.setFurthestBookmark(
+      widget.book.id,
+      batchIndex: batch.batchIndex,
+      positionMs: 0,
+    );
+    if (!mounted) return;
+    setState(() => _furthestBatchIndex = batch.batchIndex);
+    final total = _batches.length;
+    final pct = total > 0 ? (((batch.batchIndex + 1) / total) * 100).round() : 0;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Marca de lectura fijada aquí ($pct% leído).'),
+        ),
+      );
+  }
+
+  void _showParagraphActionsSheet(
+    AudioBatchRecord batch, {
+    required bool isActive,
+  }) {
+    final total = _batches.length;
+    final pct = total > 0 ? (((batch.batchIndex + 1) / total) * 100).round() : 0;
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.bookmark_added_outlined),
+              title: const Text('Fijar mi progreso aquí'),
+              subtitle: Text(
+                'Actualiza tu marca automática al $pct% (${batch.chapterTitle})',
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _setAutomaticBookmarkHere(batch);
+              },
+            ),
+            if (!isActive)
+              ListTile(
+                leading: const Icon(Icons.play_arrow_outlined),
+                title: const Text('Escuchar desde aquí'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _jumpOrGenerateBatch(batch, recenter: false);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _recenterReaderOnBatch(int batchIndex) {
     final listIdx = _batches.indexWhere((b) => b.batchIndex == batchIndex);
     if (listIdx < 0) return;
@@ -480,8 +538,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (mounted) {
           setState(() {
             _batches = batches;
-            if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
-              _tocEntries = latestBook.tocEntries;
+            if (latestBook != null) {
+              _furthestBatchIndex = latestBook.furthestBatchIndex;
+              if (latestBook.tocEntries.isNotEmpty) {
+                _tocEntries = latestBook.tocEntries;
+              }
             }
           });
         }
@@ -495,6 +556,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     try {
       final freshBook =
           await widget.appState.db.getBook(widget.book.id) ?? widget.book;
+      _furthestBatchIndex = freshBook.furthestBatchIndex;
       final outline = await widget.appState.ensureBookOutline(freshBook);
       _batches = outline.batches;
       _tocEntries = outline.tocEntries;
@@ -982,6 +1044,9 @@ class _PlayerScreenState extends State<PlayerScreen>
         current ??= _batches.first;
 
         final activeBatchIndex = current.batchIndex;
+        if (activeBatchIndex > _furthestBatchIndex) {
+          _furthestBatchIndex = activeBatchIndex;
+        }
         _scrollToActiveIfNeeded(activeBatchIndex);
 
         final safeAnchor = _anchorListIndex.clamp(0, _batches.length - 1);
@@ -1021,17 +1086,23 @@ class _PlayerScreenState extends State<PlayerScreen>
                     const SizedBox(height: 10),
                   ],
                   if (isActive)
-                    _buildActiveKaraokeBatch(
-                      context,
-                      player: player,
-                      batch: batch,
-                      waitingForAudio: waitingForAudio,
+                    GestureDetector(
+                      onLongPress: () =>
+                          _showParagraphActionsSheet(batch, isActive: true),
+                      child: _buildActiveKaraokeBatch(
+                        context,
+                        player: player,
+                        batch: batch,
+                        waitingForAudio: waitingForAudio,
+                      ),
                     )
                   else
                     InkWell(
                       borderRadius: BorderRadius.circular(12),
                       onTap: () =>
                           _jumpOrGenerateBatch(batch, recenter: false),
+                      onLongPress: () =>
+                          _showParagraphActionsSheet(batch, isActive: false),
                       child: Container(
                         width: double.infinity,
                         margin: const EdgeInsets.only(bottom: 10),
@@ -1105,6 +1176,23 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ],
               ),
             ),
+            if (_furthestBatchIndex > activeBatchIndex + 2)
+              Positioned(
+                left: 16,
+                bottom: 16,
+                child: FilledButton.tonalIcon(
+                  onPressed: () {
+                    final target = _batchByIndex(_furthestBatchIndex);
+                    if (target != null) {
+                      _jumpOrGenerateBatch(target, recenter: true);
+                    }
+                  },
+                  icon: const Icon(Icons.bookmark, size: 18),
+                  label: Text(
+                    'Volver a tu marca (${_batches.isNotEmpty ? (((_furthestBatchIndex + 1) / _batches.length) * 100).round() : 0}%)',
+                  ),
+                ),
+              ),
             if (!_autoFollow)
               Positioned(
                 right: 16,
@@ -1457,7 +1545,6 @@ class _PlayerScreenState extends State<PlayerScreen>
                 b.batchIndex <= entry.endBatchIndex,
           )
           .toList();
-      final doneCount = chapterBatches.where((b) => b.isDone).length;
       final totalCount = chapterBatches.length;
       final firstBatch =
           _batchByIndex(entry.startBatchIndex) ??
@@ -1465,6 +1552,11 @@ class _PlayerScreenState extends State<PlayerScreen>
       final isPlayingHere =
           activeBatchIndex >= entry.startBatchIndex &&
           activeBatchIndex <= entry.endBatchIndex;
+      final isFurthestHere =
+          _furthestBatchIndex >= entry.startBatchIndex &&
+          _furthestBatchIndex <= entry.endBatchIndex;
+      final isAlreadyRead =
+          _furthestBatchIndex > entry.endBatchIndex && !isPlayingHere;
       final isExpanded = _expandedTocIndices.contains(tocIdx);
       final indent = (entry.level.clamp(0, 2)) * 16.0;
 
@@ -1480,6 +1572,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                 borderRadius: BorderRadius.circular(12),
                 side: isPlayingHere
                     ? BorderSide(color: colorScheme.primary, width: 1.2)
+                    : isFurthestHere
+                    ? BorderSide(
+                        color: colorScheme.primary.withAlpha(110),
+                        width: 1,
+                      )
                     : BorderSide.none,
               ),
               clipBehavior: Clip.antiAlias,
@@ -1488,10 +1585,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                 leading: Icon(
                   isPlayingHere
                       ? Icons.graphic_eq
-                      : (doneCount > 0 && doneCount == totalCount)
-                      ? Icons.check_circle
+                      : isFurthestHere
+                      ? Icons.bookmark
+                      : isAlreadyRead
+                      ? Icons.check_circle_outline
                       : Icons.article_outlined,
-                  color: isPlayingHere || doneCount > 0
+                  color: isPlayingHere || isFurthestHere
                       ? colorScheme.primary
                       : colorScheme.onSurfaceVariant,
                 ),
@@ -1512,21 +1611,20 @@ class _PlayerScreenState extends State<PlayerScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Pág. ${entry.pageNumber} • '
-                        '${doneCount > 0 ? '$doneCount/$totalCount listos' : '$totalCount ${totalCount == 1 ? 'fragmento' : 'fragmentos'}'}',
+                        'Pág. ${entry.pageNumber}'
+                        '${isFurthestHere && !isPlayingHere ? ' • Tu marca' : isAlreadyRead ? ' • Leído' : ''}'
+                        ' • $totalCount ${totalCount == 1 ? 'fragmento' : 'fragmentos'}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
-                      if (doneCount > 0 && doneCount < totalCount) ...[
-                        const SizedBox(height: 4),
-                        LinearProgressIndicator(
-                          value: doneCount / totalCount,
-                          minHeight: 3,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ],
                     ],
                   ),
                 ),
+                onLongPress: firstBatch == null
+                    ? null
+                    : () => _showParagraphActionsSheet(
+                        firstBatch,
+                        isActive: isPlayingHere,
+                      ),
                 trailing: chapterBatches.length > 1
                     ? IconButton(
                         tooltip: isExpanded
@@ -1776,6 +1874,14 @@ class _PlayerScreenState extends State<PlayerScreen>
                             _formatDuration(displayPos),
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
+                          if (_batches.isNotEmpty)
+                            Text(
+                              '${(((_furthestBatchIndex + 1) / _batches.length) * 100).round()}% leído',
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: colorScheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           Text(
                             _formatDuration(total),
                             style: Theme.of(context).textTheme.bodySmall,

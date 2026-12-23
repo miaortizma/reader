@@ -218,6 +218,21 @@ class ReaderAppState extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// Manually moves a book's automatic furthest reading bookmark forward or
+  /// backward and refreshes Library + Player state.
+  Future<void> setFurthestBookmark(
+    String bookId, {
+    required int batchIndex,
+    int positionMs = 0,
+  }) async {
+    await db.setFurthestBookmark(
+      bookId,
+      batchIndex: batchIndex,
+      positionMs: positionMs,
+    );
+    await refreshBooks();
+  }
+
   Future<void> refreshAuth() async {
     authConfig = await authService.loadConfig();
     credentials = await authService.loadCredentials();

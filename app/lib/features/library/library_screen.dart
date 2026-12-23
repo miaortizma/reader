@@ -238,16 +238,105 @@ class _BookCard extends StatelessWidget {
   final BookRecord book;
   final ReaderAppState appState;
 
-  String _statusLabel(BookStatus status) {
-    final pct = (book.progress * 100).round();
-    return switch (status) {
-      BookStatus.queued => 'Listo para leer',
-      BookStatus.preparing => 'Preparando PDF',
-      BookStatus.converting => 'Generando audio • $pct%',
-      BookStatus.ready => 'Listo offline • 100%',
-      BookStatus.paused => 'Pausado • $pct%',
-      BookStatus.error => 'Error',
-    };
+  String _readingSubtitle() {
+    final readPct = (book.readingProgress * 100).round();
+    final chapter = book.chapterTitleForBatch(book.furthestBatchIndex);
+    if (book.status == BookStatus.preparing) {
+      return 'Preparando PDF…';
+    }
+    if (book.status == BookStatus.converting) {
+      return readPct > 0
+          ? '$readPct% leído • Generando audio…'
+          : 'Generando audio…';
+    }
+    if (book.status == BookStatus.error) {
+      return 'Error • ${book.language.toUpperCase()}';
+    }
+    if (readPct > 0) {
+      return chapter != null && chapter.isNotEmpty
+          ? '$readPct% leído • $chapter'
+          : '$readPct% leído • ${book.language.toUpperCase()}';
+    }
+    return 'Sin empezar • ${book.language.toUpperCase()}';
+  }
+
+  void _showStatsForNerds(BuildContext context) {
+    final readPct = (book.readingProgress * 100).round();
+    final convPct = (book.progress * 100).round();
+    final engine = TtsEngineOption.fromId(book.ttsEngine);
+    final voiceLabel = book.voice.isEmpty ? 'Por defecto' : book.voice;
+    final total = book.totalBatches;
+
+    Widget statRow(String label, String value) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 5,
+              child: Text(
+                label,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 6,
+              child: Text(
+                value,
+                textAlign: TextAlign.end,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Estadísticas técnicas'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            statRow(
+              'Progreso de lectura',
+              total > 0
+                  ? '$readPct% (Lote ${book.furthestBatchIndex + 1}/$total)'
+                  : '$readPct%',
+            ),
+            statRow(
+              'Posición actual',
+              total > 0
+                  ? 'Lote ${book.lastBatchIndex + 1}/$total'
+                  : 'Sin iniciar',
+            ),
+            statRow(
+              'Audio sintetizado',
+              total > 0
+                  ? '$convPct% (${book.completedBatches}/$total lotes)'
+                  : '0%',
+            ),
+            statRow('Motor TTS', engine.label),
+            statRow('Voz', voiceLabel),
+            statRow('Idioma', book.language.toUpperCase()),
+            statRow('Estado', book.status.name),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      ),
+    );
   }
 
   String _initials(String title) {
@@ -318,7 +407,9 @@ class _BookCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '${_statusLabel(book.status)} • ${book.language.toUpperCase()}',
+                          _readingSubtitle(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],
@@ -345,6 +436,8 @@ class _BookCard extends StatelessWidget {
                             book: book,
                           ),
                         );
+                      } else if (value == 'stats') {
+                        _showStatsForNerds(context);
                       } else if (value == 'delete') {
                         final confirm = await showDialog<bool>(
                           context: context,
@@ -379,6 +472,10 @@ class _BookCard extends StatelessWidget {
                         value: 'settings',
                         child: Text('Configurar lectura'),
                       ),
+                      PopupMenuItem(
+                        value: 'stats',
+                        child: Text('Estadísticas técnicas'),
+                      ),
                       PopupMenuItem(value: 'delete', child: Text('Eliminar')),
                     ],
                   ),
@@ -394,10 +491,10 @@ class _BookCard extends StatelessWidget {
                   ),
                 ),
               ],
-              if (book.totalBatches > 0 && book.status != BookStatus.ready) ...[
+              if (book.totalBatches > 0 && book.readingProgress > 0) ...[
                 const SizedBox(height: 10),
                 LinearProgressIndicator(
-                  value: book.progress,
+                  value: book.readingProgress,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ],
@@ -413,7 +510,11 @@ class _BookCard extends StatelessWidget {
                             : Icons.menu_book_outlined,
                       ),
                       label: Text(
-                        book.hasPlayableAudio ? 'Escuchar' : 'Contenido',
+                        book.readingProgress > 0
+                            ? 'Continuar'
+                            : book.hasPlayableAudio
+                            ? 'Escuchar'
+                            : 'Abrir',
                       ),
                     ),
                   ),
