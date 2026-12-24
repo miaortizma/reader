@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/colab/colab_models.dart';
 import '../core/colab/file_client.dart';
@@ -16,6 +15,7 @@ import '../core/local_tts/local_kokoro_tts_service.dart';
 import '../core/local_tts/local_pdf_processor.dart';
 import '../core/local_tts/local_pocket_tts_service.dart';
 import '../core/local_tts/pocket_model_manager.dart';
+import '../core/system/wakelock_coordinator.dart';
 import '../data/db/reader_database.dart';
 import '../data/models/book_models.dart';
 
@@ -710,15 +710,11 @@ print("<<<READER_JSON_END>>>")
   }
 
   Future<void> _safeEnableWakelock() async {
-    try {
-      await WakelockPlus.enable();
-    } catch (_) {}
+    await WakelockCoordinator.acquire('conversion');
   }
 
   Future<void> _safeDisableWakelock() async {
-    try {
-      await WakelockPlus.disable();
-    } catch (_) {}
+    await WakelockCoordinator.release('conversion');
   }
 
   void dispose() {

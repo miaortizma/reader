@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
 import '../../core/local_tts/local_pdf_processor.dart';
+import '../../core/system/wakelock_coordinator.dart';
 import '../../data/models/book_models.dart';
 import 'pdf_debug_pane.dart';
 
@@ -126,7 +127,16 @@ class _PlayerScreenState extends State<PlayerScreen>
     _speed = widget.appState.playerService.player.speed;
     WidgetsBinding.instance.addObserver(this);
     widget.appState.addListener(_onAppStateUpdate);
+    _syncReaderWakelock(active: true);
     _initPlayer();
+  }
+
+  void _syncReaderWakelock({required bool active}) {
+    if (active && widget.appState.keepScreenOnWhileReading) {
+      unawaited(WakelockCoordinator.acquire('player_screen'));
+    } else {
+      unawaited(WakelockCoordinator.release('player_screen'));
+    }
   }
 
   @override
@@ -134,24 +144,29 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      _syncReaderWakelock(active: false);
       widget.appState.playerService.saveCheckpointNow();
-    } else if (state == AppLifecycleState.resumed && mounted && _autoFollow) {
-      // Screen woke from sleep while audio may have advanced in background:
-      // force re-syncing the reader viewport onto the current active batch.
-      final activeIdx = _resolveActiveBatchIndex(
-        widget.appState.playerService.player,
-        null,
-      );
-      if (activeIdx >= 0) {
-        _lastAutoScrolledBatchIndex = null;
-        _lastAutoScrolledChunkKey = null;
-        _scrollToActiveIfNeeded(activeIdx);
+    } else if (state == AppLifecycleState.resumed && mounted) {
+      _syncReaderWakelock(active: true);
+      if (_autoFollow) {
+        // Screen woke from sleep while audio may have advanced in background:
+        // force re-syncing the reader viewport onto the current active batch.
+        final activeIdx = _resolveActiveBatchIndex(
+          widget.appState.playerService.player,
+          null,
+        );
+        if (activeIdx >= 0) {
+          _lastAutoScrolledBatchIndex = null;
+          _lastAutoScrolledChunkKey = null;
+          _scrollToActiveIfNeeded(activeIdx);
+        }
       }
     }
   }
 
   @override
   void dispose() {
+    _syncReaderWakelock(active: false);
     _sleepTimer?.cancel();
     _searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -180,6 +195,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (next <= 0) {
         timer.cancel();
         widget.appState.playerService.player.pause();
+        _syncReaderWakelock(active: false);
         setState(() => _sleepMinutesRemaining = null);
       } else {
         setState(() => _sleepMinutesRemaining = next);
@@ -257,7 +273,21 @@ class _PlayerScreenState extends State<PlayerScreen>
                         ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Mantener pantalla encendida'),
+                    subtitle: const Text(
+                      'Evita que el teléfono se apague mientras lees.',
+                    ),
+                    value: widget.appState.keepScreenOnWhileReading,
+                    onChanged: (v) {
+                      widget.appState.setKeepScreenOnWhileReading(v);
+                      _syncReaderWakelock(active: v);
+                      setSheetState(() {});
+                    },
+                  ),
+                  const SizedBox(height: 8),
                   const Text('Temporizador de apagado'),
                   const SizedBox(height: 8),
                   Wrap(

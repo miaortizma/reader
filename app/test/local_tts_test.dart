@@ -8,6 +8,7 @@ import 'package:reader/core/local_tts/spanish_phonemizer.dart';
 import 'package:reader/core/local_tts/wav_utils.dart';
 import 'package:reader/core/pdf/pdf_word_layout.dart';
 import 'package:reader/core/system/device_resource_monitor.dart';
+import 'package:reader/core/system/wakelock_coordinator.dart';
 import 'package:reader/data/models/book_models.dart';
 import 'package:reader/services/audio_player_service.dart';
 
@@ -231,6 +232,29 @@ void main() {
           '12345 (miaortizma.read) R 1 12345 12345 0 -1 4194304 100 0 0 0 420 85 0 0 20 0 12 0';
       expect(DeviceResourceMonitor.parseProcSelfStatTicks(sample), 505);
       expect(DeviceResourceMonitor.parseProcSelfStatTicks('invalid'), isNull);
+    });
+  });
+
+  group('WakelockCoordinator', () {
+    test('keeps screen awake across overlapping player and conversion holders', () async {
+      final events = <bool>[];
+      WakelockCoordinator.setDriverForTest((enabled) async {
+        events.add(enabled);
+      });
+
+      await WakelockCoordinator.acquire('player_screen');
+      await WakelockCoordinator.acquire('conversion');
+      expect(events, [true]);
+
+      // Conversion finishes -> player_screen still holds lock, so screen stays ON.
+      await WakelockCoordinator.release('conversion');
+      expect(WakelockCoordinator.isActive, isTrue);
+      expect(events, [true]);
+
+      // User leaves PlayerScreen -> now lock releases cleanly.
+      await WakelockCoordinator.release('player_screen');
+      expect(WakelockCoordinator.isActive, isFalse);
+      expect(events, [true, false]);
     });
   });
 

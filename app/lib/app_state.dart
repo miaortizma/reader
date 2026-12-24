@@ -116,6 +116,7 @@ class ReaderAppState extends ChangeNotifier {
   AppThemeOption appTheme = AppThemeOption.system;
   double readerFontSize = 20.0;
   bool readerUseSerif = true;
+  bool keepScreenOnWhileReading = true;
   bool localKokoroReady = false;
   bool isDownloadingLocalModel = false;
   String? localModelStatus;
@@ -150,6 +151,9 @@ class ReaderAppState extends ChangeNotifier {
       }
       if (prefs.containsKey('show_resource_monitor')) {
         showResourceMonitor = prefs['show_resource_monitor'] == 'true';
+      }
+      if (prefs.containsKey('keep_screen_on_reading')) {
+        keepScreenOnWhileReading = prefs['keep_screen_on_reading'] == 'true';
       }
       books = await db.listBooks();
       if (credentials != null) {
@@ -195,6 +199,13 @@ class ReaderAppState extends ChangeNotifier {
     readerUseSerif = useSerif;
     _safeNotify();
     unawaited(_persistPref('reader_use_serif', useSerif.toString()));
+  }
+
+  void setKeepScreenOnWhileReading(bool keepOn) {
+    if (keepScreenOnWhileReading == keepOn) return;
+    keepScreenOnWhileReading = keepOn;
+    _safeNotify();
+    unawaited(_persistPref('keep_screen_on_reading', keepOn.toString()));
   }
 
   Future<void> _persistPref(String key, String value) async {
