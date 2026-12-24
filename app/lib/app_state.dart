@@ -717,6 +717,174 @@ class ReaderAppState extends ChangeNotifier {
     return null;
   }
 
+  /// Re-slices ALL chapters in [book] that are on an older `slicingVersion`
+  /// into [LocalPdfProcessor.slicingVersion] in a single pass while preserving
+  /// chapters already on the latest version and remapping the user's current
+  /// reading position (chapter + page) so they never lose their place.
+  Future<({int updatedChapters, int totalBatches, AudioBatchRecord? resumeBatch})>
+      reprocessBookWithLatestSlicing(
+        BookRecord book, {
+        int? anchorChapterIndex,
+        int? anchorPageNumber,
+      }) async {
+    if (conversionService.isRunning &&
+        conversionService.activeBookId == book.id) {
+      conversionService.requestCancel();
+      for (var i = 0; i < 60 && conversionService.isRunning; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+
+    final latestBook = await db.getBook(book.id) ?? book;
+    final existingBatches = await db.listBatchesForBook(latestBook.id);
+
+    // Remember where the user was reading so we can remap their position cleanly.
+    AudioBatchRecord? currentBatch;
+    for (final b in existingBatches) {
+      if (b.batchIndex == latestBook.lastBatchIndex) {
+        currentBatch = b;
+        break;
+      }
+    }
+    final targetChapterIdx =
+        anchorChapterIndex ?? currentBatch?.chapterIndex ?? 0;
+    final targetPageNum =
+        anchorPageNumber ?? currentBatch?.pageNumber ?? 1;
+
+    LocalPdfProcessor.clearCacheForPath(latestBook.pdfLocalPath);
+    final manifest = await LocalPdfProcessor.preparePdfFile(
+      File(latestBook.pdfLocalPath),
+      languageOverride: latestBook.language,
+    );
+
+    // Identify which chapters already have up-to-date audio we can keep.
+    final legacyChapters = <int>{};
+    for (final b in existingBatches) {
+      if (b.slicingVersion != LocalPdfProcessor.slicingVersion) {
+        legacyChapters.add(b.chapterIndex);
+      }
+    }
+
+    final stalePaths = <String>[];
+    final List<AudioBatchRecord> finalBatches;
+    final List<TocEntry> finalToc;
+    final int updatedChaptersCount;
+
+    if (existingBatches.isEmpty ||
+        legacyChapters.length >= manifest.tocEntries.length) {
+      // Full clean rebuild of all batches with latest slicingVersion.
+      for (final b in existingBatches) {
+        if (b.localAudioPath != null && b.localAudioPath!.isNotEmpty) {
+          stalePaths.add(b.localAudioPath!);
+        }
+      }
+      finalBatches = manifest.batches
+          .map(
+            (b) => AudioBatchRecord(
+              bookId: latestBook.id,
+              batchIndex: b.batchIndex,
+              chapterIndex: b.chapterIndex,
+              chapterTitle: b.chapterTitle,
+              previewText: b.previewText,
+              status: 'pending',
+              pageNumber: b.pageNumber,
+              slicingVersion: LocalPdfProcessor.slicingVersion,
+            ),
+          )
+          .toList();
+      finalToc = manifest.tocEntries;
+      updatedChaptersCount = manifest.tocEntries.length;
+    } else {
+      // Surgically splice only the outdated chapters, keeping already-updated ones intact.
+      var workingBatches = existingBatches;
+      var workingToc = latestBook.tocEntries.isNotEmpty
+          ? latestBook.tocEntries
+          : manifest.tocEntries;
+      final sortedLegacy = legacyChapters.toList()..sort();
+      var count = 0;
+      for (final chIdx in sortedLegacy) {
+        final replacement = manifest.batches
+            .where((b) => b.chapterIndex == chIdx)
+            .toList();
+        if (replacement.isEmpty) continue;
+        final res = LocalPdfProcessor.spliceChapterBatches(
+          bookId: latestBook.id,
+          existingBatches: workingBatches,
+          existingToc: workingToc,
+          chapterIndex: chIdx,
+          replacementChapterBatches: replacement,
+        );
+        stalePaths.addAll(res.staleAudioPaths);
+        workingBatches = res.batches;
+        workingToc = res.tocEntries;
+        count++;
+      }
+      finalBatches = workingBatches;
+      finalToc = workingToc;
+      updatedChaptersCount = count;
+    }
+
+    for (final path in stalePaths) {
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+
+    await db.deleteBatchesForBook(latestBook.id);
+    await db.upsertBatches(finalBatches);
+
+    // Remap the user's reading position onto the closest batch in the same chapter/page.
+    AudioBatchRecord? resumeBatch;
+    if (finalBatches.isNotEmpty) {
+      resumeBatch = finalBatches.firstWhere(
+        (b) =>
+            b.chapterIndex == targetChapterIdx &&
+            b.pageNumber >= targetPageNum,
+        orElse: () => finalBatches.firstWhere(
+          (b) => b.chapterIndex == targetChapterIdx,
+          orElse: () => finalBatches.first,
+        ),
+      );
+    }
+
+    final completedCount = finalBatches.where((b) => b.isDone).length;
+    final remappedIdx = resumeBatch?.batchIndex ?? 0;
+    await db.upsertBook(
+      latestBook.copyWith(
+        language: manifest.language,
+        totalBatches: finalBatches.length,
+        completedBatches: completedCount,
+        lastBatchIndex: remappedIdx,
+        lastPositionMs: 0,
+        furthestBatchIndex: remappedIdx,
+        furthestPositionMs: 0,
+        tocEntries: finalToc,
+        status: completedCount >= finalBatches.length && finalBatches.isNotEmpty
+            ? BookStatus.ready
+            : BookStatus.paused,
+        clearError: true,
+      ),
+    );
+
+    if (playerService.currentBookId == latestBook.id) {
+      if (completedCount == 0) {
+        await playerService.clearIfBook(latestBook.id);
+      } else {
+        try {
+          await playerService.appendNewBatches(finalBatches);
+        } catch (_) {}
+      }
+    }
+    await refreshBooks();
+
+    return (
+      updatedChapters: updatedChaptersCount,
+      totalBatches: finalBatches.length,
+      resumeBatch: resumeBatch,
+    );
+  }
+
   void cancelActiveConversion() {
     conversionService.requestCancel();
     notifyListeners();

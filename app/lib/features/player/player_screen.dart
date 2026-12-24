@@ -506,6 +506,87 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  int _countLegacyChapters() {
+    final legacy = <int>{};
+    for (final b in _batches) {
+      if (b.slicingVersion != LocalPdfProcessor.slicingVersion) {
+        legacy.add(b.chapterIndex);
+      }
+    }
+    return legacy.length;
+  }
+
+  Future<void> _upgradeEntireBookSlicing(AudioBatchRecord? activeBatch) async {
+    if (_upgradingChapterSlicing) return;
+    final legacyCount = _countLegacyChapters();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Actualizar texto de todo el libro'),
+        content: Text(
+          'Se reprocesarán $legacyCount capítulo(s) al nuevo corte '
+          '(${LocalPdfProcessor.slicingVersion}) con títulos separados, '
+          'párrafos limpios y texto completo.\n\n'
+          'Se conservará tu posición actual'
+          '${activeBatch != null ? ' en "${activeBatch.chapterTitle}"' : ''}.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Actualizar todo'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _upgradingChapterSlicing = true);
+    try {
+      final result = await widget.appState.reprocessBookWithLatestSlicing(
+        widget.book,
+        anchorChapterIndex: activeBatch?.chapterIndex,
+        anchorPageNumber: activeBatch?.pageNumber,
+      );
+      final refreshedBatches = await widget.appState.db.listBatchesForBook(
+        widget.book.id,
+      );
+      final latestBook = await widget.appState.db.getBook(widget.book.id);
+      if (!mounted) return;
+      setState(() {
+        _batches = refreshedBatches;
+        if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
+          _tocEntries = latestBook.tocEntries;
+        }
+      });
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Libro actualizado: ${result.updatedChapters} capítulos (${result.totalBatches} fragmentos) en ${LocalPdfProcessor.slicingVersion}.',
+            ),
+          ),
+        );
+      if (result.resumeBatch != null) {
+        await _jumpOrGenerateBatch(result.resumeBatch!, recenter: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(content: Text('No se pudo actualizar el libro: $e')),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _upgradingChapterSlicing = false);
+    }
+  }
+
   Future<void> _upgradeChapterSlicing(int chapterIndex) async {
     if (_upgradingChapterSlicing) return;
     setState(() => _upgradingChapterSlicing = true);
@@ -1339,20 +1420,21 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Widget _buildLegacySlicingBanner(BuildContext context, AudioPlayer player) {
     if (_batches.isEmpty) return const SizedBox.shrink();
+    final legacyChapters = _countLegacyChapters();
+    if (legacyChapters == 0) return const SizedBox.shrink();
     final colorScheme = Theme.of(context).colorScheme;
     return StreamBuilder<int?>(
       stream: player.currentIndexStream,
       builder: (context, idxSnap) {
         final activeIdx = _resolveActiveBatchIndex(player, idxSnap.data);
         final batch = activeIdx >= 0 ? _batchByIndex(activeIdx) : null;
-        if (batch == null || !_chapterHasLegacySlicing(batch.chapterIndex)) {
-          return const SizedBox.shrink();
-        }
+        final activeIsLegacy =
+            batch != null && _chapterHasLegacySlicing(batch.chapterIndex);
         return Material(
           key: const ValueKey('legacy_slicing_banner'),
           color: colorScheme.secondaryContainer.withAlpha(140),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: Row(
               children: [
                 Icon(
@@ -1360,28 +1442,42 @@ class _PlayerScreenState extends State<PlayerScreen>
                   size: 16,
                   color: colorScheme.onSecondaryContainer,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Corte de oraciones anterior en este capítulo',
+                    _upgradingChapterSlicing
+                        ? 'Actualizando texto (${LocalPdfProcessor.slicingVersion})...'
+                        : '$legacyChapters cap(s) con corte anterior',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ),
+                if (activeIsLegacy)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: _upgradingChapterSlicing
+                        ? null
+                        : () => unawaited(
+                            _upgradeChapterSlicing(batch.chapterIndex),
+                          ),
+                    child: const Text('Este cap.'),
+                  ),
                 TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
                   onPressed: _upgradingChapterSlicing
                       ? null
-                      : () => unawaited(
-                          _upgradeChapterSlicing(batch.chapterIndex),
-                        ),
-                  child: Text(
-                    _upgradingChapterSlicing
-                        ? 'Actualizando...'
-                        : 'Actualizar capítulo',
-                  ),
+                      : () => unawaited(_upgradeEntireBookSlicing(batch)),
+                  child: const Text('Todo el libro'),
                 ),
               ],
             ),

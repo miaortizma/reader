@@ -457,6 +457,42 @@ class _BookCard extends StatelessWidget {
                             book: book,
                           ),
                         );
+                      } else if (value == 'upgrade_text') {
+                        final messenger = ScaffoldMessenger.of(context);
+                        messenger
+                          ..clearSnackBars()
+                          ..showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Actualizando texto y capítulos del libro...',
+                              ),
+                            ),
+                          );
+                        try {
+                          final res = await appState
+                              .reprocessBookWithLatestSlicing(book);
+                          if (context.mounted) {
+                            messenger
+                              ..clearSnackBars()
+                              ..showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Listo: ${res.updatedChapters} capítulos actualizados (${res.totalBatches} fragmentos).',
+                                  ),
+                                ),
+                              );
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            messenger
+                              ..clearSnackBars()
+                              ..showSnackBar(
+                                SnackBar(
+                                  content: Text('Error actualizando texto: $e'),
+                                ),
+                              );
+                          }
+                        }
                       } else if (value == 'stats') {
                         _showStatsForNerds(context);
                       } else if (value == 'delete') {
@@ -492,6 +528,10 @@ class _BookCard extends StatelessWidget {
                       PopupMenuItem(
                         value: 'settings',
                         child: Text('Configurar lectura'),
+                      ),
+                      PopupMenuItem(
+                        value: 'upgrade_text',
+                        child: Text('Actualizar texto del libro'),
                       ),
                       PopupMenuItem(
                         value: 'stats',

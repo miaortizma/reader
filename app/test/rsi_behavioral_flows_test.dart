@@ -1672,7 +1672,8 @@ void main() {
             find.byKey(const ValueKey('legacy_slicing_banner')),
             findsOneWidget,
           );
-          expect(find.text('Actualizar capítulo'), findsOneWidget);
+          expect(find.text('Este cap.'), findsOneWidget);
+          expect(find.text('Todo el libro'), findsOneWidget);
 
           await tester.pumpWidget(const SizedBox.shrink());
           await Future<void>.delayed(const Duration(milliseconds: 20));
