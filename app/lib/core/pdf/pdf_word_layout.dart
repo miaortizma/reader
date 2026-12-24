@@ -200,42 +200,53 @@ class PdfKaraokeAligner {
     ];
     if (nonEmptySpoken.isEmpty) return PdfKaraokeMatch.empty;
 
-    // Slide across the PDF page words to find the best matching start index.
-    var bestScore = -1;
+    // Slide across the PDF page words to find the best contiguous matching start.
+    var bestScore = -999999;
+    var bestMatchedCount = 0;
     var bestStart = -1;
     var bestSpanEnd = -1;
-    final probeLen = nonEmptySpoken.length.clamp(1, 14);
+    final probeLen = nonEmptySpoken.length.clamp(1, 16);
 
     for (var pStart = 0; pStart < pageNorm.length; pStart++) {
-      // Quick filter: first spoken token must appear within 2 words of pStart.
       final firstTok = spokenNorm[nonEmptySpoken.first];
-      if (!_tokenMatches(pageNorm, pStart, firstTok)) continue;
+      if (_tokenMatchQuality(pageNorm, pStart, firstTok) == 0) continue;
 
       var score = 0;
+      var matchedCount = 0;
       var pCursor = pStart;
       for (var s = 0; s < probeLen && pCursor < pageNorm.length; s++) {
         final target = spokenNorm[nonEmptySpoken[s]];
         var matched = false;
         for (var look = 0; look < 3 && pCursor + look < pageNorm.length; look++) {
-          if (_tokenMatches(pageNorm, pCursor + look, target)) {
-            score += 2;
+          final quality = _tokenMatchQuality(pageNorm, pCursor + look, target);
+          if (quality > 0) {
+            // Exact contiguous match (+6) heavily outweighs scattered or fuzzy hits.
+            score += quality + (look == 0 ? 2 : -2 * look);
+            matchedCount++;
             pCursor = pCursor + look + 1;
             matched = true;
             break;
           }
         }
         if (!matched) {
+          score -= 2;
           pCursor++;
         }
       }
       if (score > bestScore) {
         bestScore = score;
+        bestMatchedCount = matchedCount;
         bestStart = pStart;
         bestSpanEnd = pCursor;
       }
     }
 
-    if (bestStart < 0 || bestScore <= 0) return PdfKaraokeMatch.empty;
+    final minRequiredMatches = (probeLen * 0.4).ceil().clamp(1, probeLen);
+    if (bestStart < 0 ||
+        bestScore <= 0 ||
+        bestMatchedCount < minRequiredMatches) {
+      return PdfKaraokeMatch.empty;
+    }
 
     // Expand full sentence span from bestStart across all spoken words.
     final matchedPairs = <(int spokenIdx, int pageIdx)>[];
@@ -245,7 +256,7 @@ class PdfKaraokeAligner {
       if (target.isEmpty) continue;
       var found = -1;
       for (var look = 0; look < 4 && pCursor + look < pageNorm.length; look++) {
-        if (_tokenMatches(pageNorm, pCursor + look, target)) {
+        if (_tokenMatchQuality(pageNorm, pCursor + look, target) > 0) {
           found = pCursor + look;
           break;
         }
@@ -289,18 +300,22 @@ class PdfKaraokeAligner {
     );
   }
 
-  static bool _tokenMatches(List<String> pageNorm, int idx, String target) {
-    if (idx < 0 || idx >= pageNorm.length || target.isEmpty) return false;
+  /// Returns match quality: 4 = exact or kerning-merged exact, 1 = safe prefix
+  /// match (length >= 5 so short words like "year" never falsely match "years"),
+  /// 0 = no match.
+  static int _tokenMatchQuality(List<String> pageNorm, int idx, String target) {
+    if (idx < 0 || idx >= pageNorm.length || target.isEmpty) return 0;
     final tok = pageNorm[idx];
-    if (tok == target) return true;
+    if (tok == target) return 4;
     // Handle hyphenated/kerning-split words on the PDF (e.g. "y" + "ang" -> "yang").
     if (idx + 1 < pageNorm.length && (tok + pageNorm[idx + 1]) == target) {
-      return true;
+      return 4;
     }
-    if (tok.length >= 4 && target.length >= 4 &&
+    if (tok.length >= 5 &&
+        target.length >= 5 &&
         (tok.startsWith(target) || target.startsWith(tok))) {
-      return true;
+      return 1;
     }
-    return false;
+    return 0;
   }
 }

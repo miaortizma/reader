@@ -62,7 +62,7 @@ class LocalBatch {
 
   String get previewText => chunks.isEmpty
       ? ''
-      : chunks.first.text.substring(0, chunks.first.text.length.clamp(0, 140));
+      : chunks.map((c) => c.text).join(' ');
 }
 
 class LocalPdfManifest {
@@ -96,7 +96,7 @@ class LocalPdfProcessor {
   /// Persisted per batch in SQLite (`audio_batches.slicing_version`) so the app
   /// can detect chapters sliced by an older algorithm and surgically reprocess
   /// only that chapter without touching the rest of the book.
-  static const String slicingVersion = 'v3-cohesive-punctuation';
+  static const String slicingVersion = 'v4-paragraphs-fulltext';
 
   static const Set<String> _nonTerminalAbbreviations = {
     'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'sra', 'srta', 'st', 'jr',
@@ -195,7 +195,10 @@ class LocalPdfProcessor {
             endPageIndex: i,
           );
           if (lines.isNotEmpty) {
-            styledLines = lines
+            final filteredLines = lines
+                .where((ln) => ln.text.replaceAll(RegExp(r'\s+'), ' ').trim().isNotEmpty)
+                .toList();
+            styledLines = filteredLines
                 .map(
                   (ln) => PdfStyledLine(
                     text: ln.text.replaceAll(RegExp(r'\s+'), ' ').trim(),
@@ -203,9 +206,41 @@ class LocalPdfProcessor {
                     pageIndex: i,
                   ),
                 )
-                .where((ln) => ln.text.isNotEmpty)
                 .toList();
-            pageText = styledLines.map((ln) => ln.text).join('\n');
+            // Reconstruct real PDF paragraph & heading boundaries using line
+            // geometry (vertical gap, first-line indent, and font-size changes)
+            // instead of smashing every line on the page together.
+            final buf = StringBuffer();
+            final bodyLeft = filteredLines.isEmpty
+                ? 0.0
+                : filteredLines
+                      .map((ln) => ln.bounds.left)
+                      .reduce((a, b) => a < b ? a : b);
+            for (var li = 0; li < filteredLines.length; li++) {
+              final cur = filteredLines[li];
+              final cleanLine = styledLines[li].text;
+              if (li > 0) {
+                final prev = filteredLines[li - 1];
+                final lineH = prev.bounds.height > 1
+                    ? prev.bounds.height
+                    : (prev.fontSize > 1 ? prev.fontSize * 1.2 : 12.0);
+                final verticalGap = cur.bounds.top - prev.bounds.bottom;
+                final fontChanged = (cur.fontSize - prev.fontSize).abs() > 1.2;
+                final isIndented =
+                    cur.bounds.left - bodyLeft > 8.0 &&
+                    (prev.bounds.left - bodyLeft).abs() <= 8.0;
+                final prevEndedSentence = RegExp(
+                  r'[.!?…:]["”’»)\]]*$',
+                ).hasMatch(styledLines[li - 1].text);
+                final isParagraphBreak =
+                    verticalGap > lineH * 0.55 ||
+                    fontChanged ||
+                    (isIndented && prevEndedSentence);
+                buf.write(isParagraphBreak ? '\n\n' : '\n');
+              }
+              buf.write(cleanLine);
+            }
+            pageText = buf.toString();
           }
         } catch (_) {
           // Fall back to plain text extraction below.

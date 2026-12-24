@@ -634,6 +634,17 @@ class ReaderAppState extends ChangeNotifier {
     BookRecord book,
     int chapterIndex,
   ) async {
+    // Prevent race condition: stop any active conversion for this book before
+    // deleting/splicing batches in SQLite so old batches can never overwrite
+    // the freshly sliced chapter.
+    if (conversionService.isRunning &&
+        conversionService.activeBookId == book.id) {
+      conversionService.requestCancel();
+      for (var i = 0; i < 60 && conversionService.isRunning; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+
     final latestBook = await db.getBook(book.id) ?? book;
     final existingBatches = await db.listBatchesForBook(latestBook.id);
     if (existingBatches.isEmpty) return null;

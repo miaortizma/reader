@@ -302,6 +302,54 @@ void main() {
       expect(match.sentenceBoxes.length, greaterThanOrEqualTo(4));
       expect(match.activeWordBox?.text, 'looked');
     });
+
+    test('matches exact top-of-page heading instead of scattered bottom-of-page lookalikes', () {
+      const layout = PdfPageWordLayout(
+        pageIndex: 0,
+        pageWidth: 612,
+        pageHeight: 792,
+        words: [
+          PdfWordBox(text: 'Broadcast', normLeft: 0.3, normTop: 0.1, normWidth: 0.1, normHeight: 0.02),
+          PdfWordBox(text: 'Era,', normLeft: 0.41, normTop: 0.1, normWidth: 0.05, normHeight: 0.02),
+          PdfWordBox(text: 'Year', normLeft: 0.47, normTop: 0.1, normWidth: 0.05, normHeight: 0.02),
+          PdfWordBox(text: '7', normLeft: 0.53, normTop: 0.1, normWidth: 0.02, normHeight: 0.02),
+          PdfWordBox(text: 'Sophon', normLeft: 0.56, normTop: 0.1, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'After', normLeft: 0.1, normTop: 0.85, normWidth: 0.06, normHeight: 0.02),
+          PdfWordBox(text: 'the', normLeft: 0.17, normTop: 0.85, normWidth: 0.04, normHeight: 0.02),
+          PdfWordBox(text: 'broadcast', normLeft: 0.22, normTop: 0.85, normWidth: 0.1, normHeight: 0.02),
+          PdfWordBox(text: 'of', normLeft: 0.33, normTop: 0.85, normWidth: 0.03, normHeight: 0.02),
+          PdfWordBox(text: 'six', normLeft: 0.37, normTop: 0.85, normWidth: 0.04, normHeight: 0.02),
+          PdfWordBox(text: 'years', normLeft: 0.42, normTop: 0.85, normWidth: 0.06, normHeight: 0.02),
+          PdfWordBox(text: 'ago,', normLeft: 0.49, normTop: 0.85, normWidth: 0.05, normHeight: 0.02),
+          PdfWordBox(text: 'Sophon', normLeft: 0.55, normTop: 0.85, normWidth: 0.08, normHeight: 0.02),
+        ],
+      );
+
+      final match = PdfKaraokeAligner.align(
+        layout: layout,
+        spokenWords: const ['Broadcast', 'Era,', 'Year', '7', 'Sophon'],
+        activeWordIndex: 3,
+      );
+
+      expect(match.activeWordBox?.text, '7');
+      expect(match.activeWordBox?.normTop, 0.1);
+    });
+
+    test('LocalBatch.previewText never truncates sentences longer than 140 chars', () {
+      const longText =
+          'The Earth Security Force and the droplets had made every effort to seek him out and kill him, '
+          'but somehow, he had managed to evade them. Not even the sophons could locate him.';
+      const batch = LocalBatch(
+        batchIndex: 0,
+        chapterIndex: 0,
+        chapterTitle: 'Cap',
+        chunks: [
+          LocalTextChunk(chunkIndex: 0, chapterIndex: 0, text: longText),
+        ],
+      );
+      expect(batch.previewText, longText);
+      expect(batch.previewText.length, greaterThan(170));
+    });
   });
 
   group('WavUtils & VoiceProfileRecord (Voice Cloning)', () {

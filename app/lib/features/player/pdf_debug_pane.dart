@@ -293,49 +293,33 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
           child: Row(
             children: [
               IconButton(
-                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 28, height: 32),
                 iconSize: 18,
                 tooltip: 'Página anterior',
                 onPressed: page > 1 ? () => _nudgePage(-1) : null,
                 icon: const Icon(Icons.chevron_left),
               ),
               Expanded(
-                child: isLandscape
-                    ? Text(
-                        'PDF Pág. $page$totalLabel · Lote ${widget.activeBatchIndex + 1}',
-                        maxLines: 1,
-                        textAlign: TextAlign.center,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: colorScheme.primary,
-                            ),
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'PDF Pág. $page$totalLabel',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: colorScheme.primary,
-                                ),
-                          ),
-                          Text(
-                            'Lote ${widget.activeBatchIndex + 1}',
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(color: colorScheme.onSurfaceVariant),
-                          ),
-                        ],
-                      ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    isLandscape
+                        ? 'PDF Pág. $page$totalLabel · Lote ${widget.activeBatchIndex + 1}'
+                        : 'PDF Pág. $page$totalLabel',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ),
               ),
               if (_manualPageOverride != null)
                 IconButton(
-                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 26, height: 32),
                   iconSize: 16,
                   tooltip: 'Resincronizar con audio',
                   onPressed: () {
@@ -345,7 +329,8 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
                   icon: const Icon(Icons.sync),
                 ),
               IconButton(
-                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 28, height: 32),
                 iconSize: 18,
                 tooltip: 'Página siguiente',
                 onPressed: (_pageCount == 0 || page < _pageCount)
@@ -354,8 +339,9 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
                 icon: const Icon(Icons.chevron_right),
               ),
               IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 28, height: 32),
+                iconSize: 17,
                 tooltip: fitWidth
                     ? 'Ver página completa'
                     : 'Ajustar al ancho (leer cómodo)',
@@ -369,8 +355,9 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
               ),
               if (widget.onToggleFullPdfMode != null)
                 IconButton(
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 18,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 28, height: 32),
+                  iconSize: 17,
                   tooltip: widget.isFullPdfMode
                       ? 'Vista dividida (Texto + PDF)'
                       : 'Leer directo sobre PDF',
