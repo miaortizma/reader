@@ -9,17 +9,17 @@ import '../models/book_models.dart';
 /// Local SQLite persistence for offline books, converted audio batches,
 /// playback checkpoints, and Reader-owned Colab runtime tracking.
 class ReaderDatabase implements OwnedRuntimeStore {
-  ReaderDatabase({Database? database}) : _db = database;
+  ReaderDatabase({Database? database, this.dbPathOverride}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
   static const _dbVersion = 9;
 
   Database? _db;
+  final String? dbPathOverride;
 
   Future<Database> get database async {
     if (_db != null) return _db!;
-    final dbDir = await getDatabasesPath();
-    final path = p.join(dbDir, _dbName);
+    final path = dbPathOverride ?? p.join(await getDatabasesPath(), _dbName);
     _db = await openDatabase(
       path,
       version: _dbVersion,
