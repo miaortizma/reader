@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../app_state.dart';
 import '../../data/models/book_models.dart';
 
+enum _IndexTab { toc, batches, bookmarks }
+
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
     super.key,
@@ -66,6 +68,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     with WidgetsBindingObserver {
   List<AudioBatchRecord> _batches = const [];
   List<TocEntry> _tocEntries = const [];
+  List<BookmarkRecord> _bookmarks = const [];
   bool _loading = true;
   String? _error;
   double _speed = 1.0;
@@ -77,7 +80,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   double get _fontSize => widget.appState.readerFontSize;
   bool get _useSerif => widget.appState.readerUseSerif;
   bool _showSectionsView = false;
-  bool _showAllBatches = false;
+  _IndexTab _indexTab = _IndexTab.toc;
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   final Set<int> _expandedTocIndices = {};
@@ -316,14 +319,78 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
   }
 
+  BookmarkRecord? get _autoFurthestBookmark {
+    for (final b in _bookmarks) {
+      if (b.isAutoFurthest) return b;
+    }
+    return null;
+  }
+
+  bool _hasManualBookmarkAt(int batchIndex) {
+    return _bookmarks.any(
+      (b) => b.kind == BookmarkKind.manual && b.batchIndex == batchIndex,
+    );
+  }
+
+  Future<void> _jumpToBookmark(BookmarkRecord bookmark) async {
+    final batch = _batchByIndex(bookmark.batchIndex);
+    if (batch == null) return;
+    await _jumpOrGenerateBatch(
+      batch,
+      recenter: true,
+      seekPositionMs: bookmark.positionMs,
+    );
+  }
+
+  Future<void> _toggleManualBookmarkForBatch(
+    AudioBatchRecord batch, {
+    int positionMs = 0,
+  }) async {
+    final added = await widget.appState.toggleManualBookmark(
+      bookId: widget.book.id,
+      batchIndex: batch.batchIndex,
+      positionMs: positionMs,
+      label: batch.chapterTitle,
+      excerpt: batch.fullText,
+    );
+    final updated = await widget.appState.listBookmarksForBook(widget.book.id);
+    if (!mounted) return;
+    setState(() => _bookmarks = updated);
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(
+            added ? 'Marcador guardado.' : 'Marcador eliminado.',
+          ),
+        ),
+      );
+  }
+
   Future<void> _setAutomaticBookmarkHere(AudioBatchRecord batch) async {
     await widget.appState.setFurthestBookmark(
       widget.book.id,
       batchIndex: batch.batchIndex,
       positionMs: 0,
+      label: batch.chapterTitle,
+      excerpt: batch.fullText,
     );
+    // Keep playback aligned with the manual override so an older playback
+    // checkpoint cannot immediately overwrite the new automatic bookmark.
+    if (batch.isDone) {
+      final playableIdx = widget.appState.playerService.loadedBatches
+          .indexWhere((b) => b.batchIndex == batch.batchIndex);
+      if (playableIdx >= 0) {
+        await widget.appState.playerService.seekToBatch(playableIdx);
+      }
+    }
+    final updated = await widget.appState.listBookmarksForBook(widget.book.id);
     if (!mounted) return;
-    setState(() => _furthestBatchIndex = batch.batchIndex);
+    setState(() {
+      _furthestBatchIndex = batch.batchIndex;
+      _bookmarks = updated;
+    });
     final total = _batches.length;
     final pct = total > 0 ? (((batch.batchIndex + 1) / total) * 100).round() : 0;
     ScaffoldMessenger.of(context)
@@ -341,6 +408,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }) {
     final total = _batches.length;
     final pct = total > 0 ? (((batch.batchIndex + 1) / total) * 100).round() : 0;
+    final hasManual = _hasManualBookmarkAt(batch.batchIndex);
     showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -356,6 +424,21 @@ class _PlayerScreenState extends State<PlayerScreen>
               onTap: () {
                 Navigator.of(ctx).pop();
                 _setAutomaticBookmarkHere(batch);
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                hasManual ? Icons.bookmark_remove_outlined : Icons.bookmark_add_outlined,
+              ),
+              title: Text(hasManual ? 'Quitar marcador' : 'Guardar marcador'),
+              subtitle: Text(
+                hasManual
+                    ? 'Elimina el marcador guardado en este fragmento'
+                    : 'Guarda este punto en la pestaña Marcadores',
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _toggleManualBookmarkForBatch(batch);
               },
             ),
             if (!isActive)
@@ -500,6 +583,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           widget.book.id,
         );
         final latestBook = await widget.appState.db.getBook(widget.book.id);
+        final bookmarks = await widget.appState.listBookmarksForBook(
+          widget.book.id,
+        );
         if (!mounted) return;
 
         final hasPlayable = batches.any((b) => b.isDone);
@@ -538,6 +624,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         if (mounted) {
           setState(() {
             _batches = batches;
+            _bookmarks = bookmarks;
             if (latestBook != null) {
               _furthestBatchIndex = latestBook.furthestBatchIndex;
               if (latestBook.tocEntries.isNotEmpty) {
@@ -557,6 +644,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       final freshBook =
           await widget.appState.db.getBook(widget.book.id) ?? widget.book;
       _furthestBatchIndex = freshBook.furthestBatchIndex;
+      _bookmarks = await widget.appState.listBookmarksForBook(widget.book.id);
       final outline = await widget.appState.ensureBookOutline(freshBook);
       _batches = outline.batches;
       _tocEntries = outline.tocEntries;
@@ -585,6 +673,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _jumpOrGenerateBatch(
     AudioBatchRecord batch, {
     bool recenter = true,
+    int seekPositionMs = 0,
   }) async {
     // Immediately open the Reader view so the user can read the text right away
     // even while the first sentence's audio is being generated.
@@ -607,7 +696,10 @@ class _PlayerScreenState extends State<PlayerScreen>
           .indexWhere((b) => b.batchIndex == batch.batchIndex);
       if (playableIdx >= 0) {
         _pendingAutoPlayBatchIndex = null;
-        await widget.appState.playerService.seekToBatch(playableIdx);
+        await widget.appState.playerService.seekToBatch(
+          playableIdx,
+          position: Duration(milliseconds: seekPositionMs),
+        );
         widget.appState.playerService.player.play();
       }
       return;
@@ -760,6 +852,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
               ),
             ),
+          if (showReaderContent && !_focusMode)
+            _buildChapterProgressBar(context, player),
           Expanded(
             child: showReaderContent
                 ? SafeArea(
@@ -794,16 +888,55 @@ class _PlayerScreenState extends State<PlayerScreen>
                       ),
                     ),
                   ),
-                if (showReaderContent)
+                if (showReaderContent) ...[
+                  StreamBuilder<int?>(
+                    stream: player.currentIndexStream,
+                    builder: (context, idxSnap) {
+                      final activeIdx = _resolveActiveBatchIndex(
+                        player,
+                        idxSnap.data,
+                      );
+                      final isBookmarked =
+                          activeIdx >= 0 && _hasManualBookmarkAt(activeIdx);
+                      return IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: isBookmarked
+                            ? 'Quitar marcador'
+                            : 'Guardar marcador',
+                        onPressed: () {
+                          final batch = activeIdx >= 0
+                              ? _batchByIndex(activeIdx)
+                              : null;
+                          if (batch != null) {
+                            _toggleManualBookmarkForBatch(
+                              batch,
+                              positionMs: player.position.inMilliseconds,
+                            );
+                          }
+                        },
+                        icon: Icon(
+                          isBookmarked
+                              ? Icons.bookmark
+                              : Icons.bookmark_border,
+                        ),
+                      );
+                    },
+                  ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     tooltip: 'Pantalla completa',
-                    onPressed: () => setState(() {
-                      _focusMode = true;
-                      _lastAutoScrolledBatchIndex = null;
-                    }),
+                    onPressed: () {
+                      ScaffoldMessenger.of(context).clearSnackBars();
+                      setState(() {
+                        _focusMode = true;
+                        _lastAutoScrolledBatchIndex = null;
+                      });
+                    },
                     icon: const Icon(Icons.fullscreen),
                   ),
+                ],
                 IconButton(
+                  visualDensity: VisualDensity.compact,
                   tooltip: 'Confort de lectura (Aa)',
                   onPressed: _showReadingComfortSheet,
                   icon: const Icon(Icons.text_fields),
@@ -821,6 +954,78 @@ class _PlayerScreenState extends State<PlayerScreen>
               ],
             ),
       body: buildMainContent(),
+    );
+  }
+
+  Widget _buildChapterProgressBar(BuildContext context, AudioPlayer player) {
+    if (_batches.isEmpty || _tocEntries.isEmpty) return const SizedBox.shrink();
+    final colorScheme = Theme.of(context).colorScheme;
+    return StreamBuilder<int?>(
+      stream: player.currentIndexStream,
+      builder: (context, idxSnap) {
+        final activeIdx = _resolveActiveBatchIndex(player, idxSnap.data);
+        if (activeIdx < 0) return const SizedBox.shrink();
+        final metrics = BookReadingMetrics.compute(
+          book: widget.book.copyWith(
+            lastBatchIndex: activeIdx,
+            furthestBatchIndex: _furthestBatchIndex,
+            totalBatches: _batches.length,
+            tocEntries: _tocEntries,
+            lastReadAt: DateTime.now().toUtc(),
+          ),
+          activeBatchIndex: activeIdx,
+          totalBatchesOverride: _batches.length,
+          tocEntriesOverride: _tocEntries,
+          autoFurthestBookmark: _autoFurthestBookmark,
+        );
+        final chapter = metrics.currentChapter;
+        final chapProg = metrics.chapterProgress;
+        if (chapter == null || chapProg == null) return const SizedBox.shrink();
+
+        return Container(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: colorScheme.outlineVariant.withAlpha(110),
+              ),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      chapter.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${metrics.chapterProgressPercent}% del cap.',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              LinearProgressIndicator(
+                value: chapProg,
+                minHeight: 2.5,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1182,10 +1387,17 @@ class _PlayerScreenState extends State<PlayerScreen>
                 bottom: 16,
                 child: FilledButton.tonalIcon(
                   onPressed: () {
-                    final target = _batchByIndex(_furthestBatchIndex);
-                    if (target != null) {
-                      _jumpOrGenerateBatch(target, recenter: true);
-                    }
+                    final autoBm =
+                        _autoFurthestBookmark ??
+                        BookmarkRecord(
+                          id: BookmarkRecord.autoFurthestId(widget.book.id),
+                          bookId: widget.book.id,
+                          kind: BookmarkKind.autoFurthest,
+                          batchIndex: _furthestBatchIndex,
+                          createdAt: DateTime.now().toUtc(),
+                          updatedAt: DateTime.now().toUtc(),
+                        );
+                    _jumpToBookmark(autoBm);
                   },
                   icon: const Icon(Icons.bookmark, size: 18),
                   label: Text(
@@ -1403,7 +1615,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   Widget _buildSectionsList(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final hasToc = _tocEntries.isNotEmpty;
-    final useToc = hasToc && !_showAllBatches;
+    final effectiveTab = (!hasToc && _indexTab == _IndexTab.toc)
+        ? _IndexTab.batches
+        : _indexTab;
     final query = _searchQuery.trim().toLowerCase();
     final player = widget.appState.playerService.player;
 
@@ -1414,106 +1628,259 @@ class _PlayerScreenState extends State<PlayerScreen>
 
         return Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-              child: TextField(
-                controller: _searchController,
-                decoration: InputDecoration(
-                  hintText: 'Buscar capítulo o sección...',
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _searchQuery = '');
-                          },
-                        )
-                      : null,
-                  isDense: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                ),
-                onChanged: (v) => setState(() => _searchQuery = v),
-              ),
-            ),
-            if (hasToc)
+            if (effectiveTab != _IndexTab.bookmarks)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: SegmentedButton<bool>(
-                        segments: [
-                          ButtonSegment<bool>(
-                            value: false,
-                            icon: const Icon(Icons.menu_book_outlined, size: 16),
-                            label: Text('Contenido (${_tocEntries.length})'),
-                          ),
-                          ButtonSegment<bool>(
-                            value: true,
-                            icon: const Icon(Icons.view_list_outlined, size: 16),
-                            label: Text('Fragmentos (${_batches.length})'),
-                          ),
-                        ],
-                        selected: {_showAllBatches},
-                        onSelectionChanged: (sel) => setState(() {
-                          _showAllBatches = sel.first;
-                          _tocAnchorNonce++;
-                          _tocCenterKey = UniqueKey();
-                          _flatCenterKey = UniqueKey();
-                        }),
-                      ),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                child: TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: 'Buscar capítulo o sección...',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                  ],
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
+                  onChanged: (v) => setState(() => _searchQuery = v),
                 ),
               ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 12, 6),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
               child: Row(
                 children: [
-                  Icon(
-                    Icons.auto_awesome_outlined,
-                    size: 15,
-                    color: colorScheme.primary,
-                  ),
-                  const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      useToc
-                          ? '${_tocSourceLabel(_tocEntries)} • Toca cualquier capítulo para abrir el lector.'
-                          : 'Toca cualquier fragmento para abrir el lector y reproducir en vivo.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                  if (activeBatchIndex >= 0 && query.isEmpty)
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Ir al progreso actual',
-                      icon: const Icon(Icons.my_location, size: 18),
-                      onPressed: () => setState(() {
+                    child: SegmentedButton<_IndexTab>(
+                      showSelectedIcon: false,
+                      segments: [
+                        if (hasToc)
+                          const ButtonSegment<_IndexTab>(
+                            value: _IndexTab.toc,
+                            label: Text('Contenido'),
+                          ),
+                        const ButtonSegment<_IndexTab>(
+                          value: _IndexTab.batches,
+                          label: Text('Fragmentos'),
+                        ),
+                        const ButtonSegment<_IndexTab>(
+                          value: _IndexTab.bookmarks,
+                          label: Text('Marcadores'),
+                        ),
+                      ],
+                      selected: {effectiveTab},
+                      onSelectionChanged: (sel) => setState(() {
+                        _indexTab = sel.first;
                         _tocAnchorNonce++;
                         _tocCenterKey = UniqueKey();
                         _flatCenterKey = UniqueKey();
                       }),
                     ),
+                  ),
                 ],
               ),
             ),
+            if (effectiveTab != _IndexTab.bookmarks)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 12, 6),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 15,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        effectiveTab == _IndexTab.toc
+                            ? '${_tocSourceLabel(_tocEntries)} • Mantén pulsado para fijar progreso.'
+                            : 'Toca cualquier fragmento para abrir el lector y reproducir en vivo.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    if (activeBatchIndex >= 0 && query.isEmpty)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Ir al progreso actual',
+                        icon: const Icon(Icons.my_location, size: 18),
+                        onPressed: () => setState(() {
+                          _tocAnchorNonce++;
+                          _tocCenterKey = UniqueKey();
+                          _flatCenterKey = UniqueKey();
+                        }),
+                      ),
+                  ],
+                ),
+              ),
             const Divider(height: 1),
             Expanded(
-              child: useToc
-                  ? _buildHierarchicalTocList(context, query, activeBatchIndex)
-                  : _buildFlatBatchesList(context, query, activeBatchIndex),
+              child: switch (effectiveTab) {
+                _IndexTab.toc => _buildHierarchicalTocList(
+                  context,
+                  query,
+                  activeBatchIndex,
+                ),
+                _IndexTab.batches => _buildFlatBatchesList(
+                  context,
+                  query,
+                  activeBatchIndex,
+                ),
+                _IndexTab.bookmarks => _buildBookmarksList(
+                  context,
+                  activeBatchIndex,
+                ),
+              },
             ),
           ],
         );
       },
+    );
+  }
+
+  Widget _buildBookmarksList(BuildContext context, int activeBatchIndex) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final autoBm =
+        _autoFurthestBookmark ??
+        (_furthestBatchIndex > 0
+            ? BookmarkRecord(
+                id: BookmarkRecord.autoFurthestId(widget.book.id),
+                bookId: widget.book.id,
+                kind: BookmarkKind.autoFurthest,
+                batchIndex: _furthestBatchIndex,
+                label: _batchByIndex(_furthestBatchIndex)?.chapterTitle ?? '',
+                excerpt: _batchByIndex(_furthestBatchIndex)?.fullText ?? '',
+                createdAt: DateTime.now().toUtc(),
+                updatedAt: DateTime.now().toUtc(),
+              )
+            : null);
+    final manualBookmarks =
+        _bookmarks.where((b) => b.kind == BookmarkKind.manual).toList();
+
+    if (autoBm == null && manualBookmarks.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'Aún no tienes marcadores. Toca el ícono de marcador en el lector o mantén pulsado cualquier párrafo para guardar uno.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    String percentFor(int batchIdx) {
+      if (_batches.isEmpty) return '0%';
+      return '${(((batchIdx + 1) / _batches.length) * 100).round()}%';
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        if (autoBm != null) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
+            child: Text(
+              'Progreso automático',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: colorScheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: Icon(Icons.bookmark, color: colorScheme.primary),
+              title: Text(
+                autoBm.label.isNotEmpty
+                    ? '${autoBm.label} • ${percentFor(autoBm.batchIndex)}'
+                    : 'Tu punto más lejano • ${percentFor(autoBm.batchIndex)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: autoBm.excerpt.isNotEmpty
+                  ? Text(
+                      autoBm.excerpt,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    )
+                  : null,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _jumpToBookmark(autoBm),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
+          child: Text(
+            'Marcadores guardados (${manualBookmarks.length})',
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        if (manualBookmarks.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              'Toca el ícono de marcador en la barra superior mientras lees para guardar pasajes importantes.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          )
+        else
+          for (final bm in manualBookmarks)
+            Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: Icon(
+                  Icons.bookmark_outline,
+                  color: bm.batchIndex == activeBatchIndex
+                      ? colorScheme.primary
+                      : colorScheme.onSurfaceVariant,
+                ),
+                title: Text(
+                  bm.label.isNotEmpty
+                      ? '${bm.label} • ${percentFor(bm.batchIndex)}'
+                      : 'Marcador • ${percentFor(bm.batchIndex)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: bm.excerpt.isNotEmpty
+                    ? Text(
+                        bm.excerpt,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : null,
+                trailing: IconButton(
+                  tooltip: 'Eliminar marcador',
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                  onPressed: () async {
+                    await widget.appState.deleteBookmark(bm.id);
+                    final updated = await widget.appState.listBookmarksForBook(
+                      widget.book.id,
+                    );
+                    if (mounted) setState(() => _bookmarks = updated);
+                  },
+                ),
+                onTap: () => _jumpToBookmark(bm),
+              ),
+            ),
+      ],
     );
   }
 

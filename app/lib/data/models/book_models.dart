@@ -456,3 +456,162 @@ class AudioBatchRecord {
     );
   }
 }
+
+enum BookmarkKind {
+  autoFurthest('auto_furthest'),
+  manual('manual');
+
+  const BookmarkKind(this.id);
+  final String id;
+
+  static BookmarkKind fromId(String? value) {
+    return BookmarkKind.values.firstWhere(
+      (k) => k.id == value,
+      orElse: () => BookmarkKind.manual,
+    );
+  }
+}
+
+/// Unified bookmark model covering both the single automatic reading-progress
+/// bookmark (`autoFurthest`) and user-saved bookmarks (`manual`), so every
+/// jump-to-position flow shares one code path.
+class BookmarkRecord {
+  const BookmarkRecord({
+    required this.id,
+    required this.bookId,
+    required this.kind,
+    required this.batchIndex,
+    this.positionMs = 0,
+    this.label = '',
+    this.excerpt = '',
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  static String autoFurthestId(String bookId) => 'auto_furthest:$bookId';
+
+  final String id;
+  final String bookId;
+  final BookmarkKind kind;
+  final int batchIndex;
+  final int positionMs;
+  final String label;
+  final String excerpt;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  bool get isAutoFurthest => kind == BookmarkKind.autoFurthest;
+
+  Map<String, Object?> toMap() => {
+    'id': id,
+    'book_id': bookId,
+    'kind': kind.id,
+    'batch_index': batchIndex,
+    'position_ms': positionMs,
+    'label': label,
+    'excerpt': excerpt,
+    'created_at': createdAt.toUtc().toIso8601String(),
+    'updated_at': updatedAt.toUtc().toIso8601String(),
+  };
+
+  factory BookmarkRecord.fromMap(Map<String, Object?> map) {
+    final now = DateTime.now().toUtc();
+    return BookmarkRecord(
+      id: map['id'] as String,
+      bookId: map['book_id'] as String,
+      kind: BookmarkKind.fromId(map['kind'] as String?),
+      batchIndex: (map['batch_index'] as int?) ?? 0,
+      positionMs: (map['position_ms'] as int?) ?? 0,
+      label: map['label'] as String? ?? '',
+      excerpt: map['excerpt'] as String? ?? '',
+      createdAt:
+          DateTime.tryParse(map['created_at'] as String? ?? '') ?? now,
+      updatedAt:
+          DateTime.tryParse(map['updated_at'] as String? ?? '') ?? now,
+    );
+  }
+}
+
+/// Centralized, pure reading-progress metrics computed once and shared across
+/// Library cards, the Reader's non-fullscreen chapter progress bar, and TOC.
+class BookReadingMetrics {
+  const BookReadingMetrics({
+    required this.totalBatches,
+    required this.currentBatchIndex,
+    required this.furthestBatchIndex,
+    required this.bookProgress,
+    this.currentChapter,
+    this.chapterProgress,
+  });
+
+  final int totalBatches;
+  final int currentBatchIndex;
+  final int furthestBatchIndex;
+  final double bookProgress;
+  final TocEntry? currentChapter;
+  final double? chapterProgress;
+
+  int get bookProgressPercent => (bookProgress * 100).round();
+  int? get chapterProgressPercent =>
+      chapterProgress == null ? null : (chapterProgress! * 100).round();
+
+  bool get isBehindFurthest => furthestBatchIndex > currentBatchIndex + 2;
+
+  static BookReadingMetrics compute({
+    required BookRecord book,
+    int? activeBatchIndex,
+    int? totalBatchesOverride,
+    List<TocEntry>? tocEntriesOverride,
+    BookmarkRecord? autoFurthestBookmark,
+  }) {
+    final total = totalBatchesOverride ?? book.totalBatches;
+    final toc = tocEntriesOverride ?? book.tocEntries;
+    final currentIdx = activeBatchIndex ?? book.lastBatchIndex;
+    final furthestIdx =
+        autoFurthestBookmark?.batchIndex ?? book.furthestBatchIndex;
+
+    final hasStarted =
+        furthestIdx > 0 ||
+        book.furthestPositionMs > 0 ||
+        currentIdx > 0 ||
+        book.lastPositionMs > 0 ||
+        book.lastReadAt != null;
+
+    final double bookProg;
+    if (total <= 0 || !hasStarted) {
+      bookProg = 0.0;
+    } else {
+      final refIdx = furthestIdx > 0 ? furthestIdx : currentIdx;
+      bookProg = ((refIdx + 1) / total).clamp(0.0, 1.0);
+    }
+
+    // Match the most specific (deepest/last) TOC entry covering currentIdx.
+    TocEntry? chapter;
+    if (toc.isNotEmpty) {
+      for (final entry in toc) {
+        if (currentIdx >= entry.startBatchIndex &&
+            currentIdx <= entry.endBatchIndex) {
+          chapter = entry;
+        }
+      }
+    }
+
+    double? chapterProg;
+    if (chapter != null && chapter.batchCount > 0 && hasStarted) {
+      final within = (currentIdx - chapter.startBatchIndex + 1).clamp(
+        0,
+        chapter.batchCount,
+      );
+      chapterProg = (within / chapter.batchCount).clamp(0.0, 1.0);
+    }
+
+    return BookReadingMetrics(
+      totalBatches: total,
+      currentBatchIndex: currentIdx,
+      furthestBatchIndex: furthestIdx,
+      bookProgress: bookProg,
+      currentChapter: chapter,
+      chapterProgress: chapterProg,
+    );
+  }
+}

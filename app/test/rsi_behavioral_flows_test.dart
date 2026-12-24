@@ -757,7 +757,7 @@ void main() {
           expect(find.text('Chapter 1'), findsNothing);
 
           // Switch to Fragmentos — fragment 19 must also be anchored in view.
-          await tester.tap(find.text('Fragmentos (25)'));
+          await tester.tap(find.text('Fragmentos'));
           await tester.pumpAndSettle();
 
           expect(find.text('19. Chapter 19'), findsOneWidget);
@@ -1033,6 +1033,125 @@ void main() {
           expect(reloaded.furthestBatchIndex, 2);
           expect((reloaded.readingProgress * 100).round(), 15);
           expect(find.text('Volver a tu marca (75%)'), findsNothing);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 9: unified bookmarks (auto_furthest + manual), Marcadores tab, and non-fullscreen chapter progress bar',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 23);
+
+          final toc = const [
+            TocEntry(
+              title: 'Chapter 1: Arrakis',
+              level: 0,
+              pageNumber: 1,
+              startBatchIndex: 0,
+              endBatchIndex: 4,
+              source: 'headings',
+            ),
+            TocEntry(
+              title: 'Chapter 2: The Gom Jabbar',
+              level: 0,
+              pageNumber: 15,
+              startBatchIndex: 5,
+              endBatchIndex: 9,
+              source: 'headings',
+            ),
+          ];
+
+          final book = BookRecord(
+            id: 'book-unified-bm',
+            title: 'Dune Unified',
+            pdfLocalPath: '/tmp/dune_u.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 10,
+            completedBatches: 10,
+            lastBatchIndex: 7,
+            furthestBatchIndex: 7,
+            lastReadAt: now,
+            tocEntries: toc,
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 10; i++)
+              AudioBatchRecord(
+                bookId: 'book-unified-bm',
+                batchIndex: i,
+                chapterIndex: i < 5 ? 0 : 1,
+                chapterTitle: i < 5
+                    ? 'Chapter 1: Arrakis'
+                    : 'Chapter 2: The Gom Jabbar',
+                localAudioPath: '/tmp/du_$i.wav',
+                durationSec: 5.0,
+                status: 'done',
+                previewText: 'Unified bookmark text $i.',
+              ),
+          ]);
+
+          // Verify BookReadingMetrics computes both book % (80%) and chapter % (60%).
+          final metrics = BookReadingMetrics.compute(book: book);
+          expect(metrics.bookProgressPercent, 80);
+          expect(metrics.currentChapter?.title, 'Chapter 2: The Gom Jabbar');
+          expect(metrics.chapterProgressPercent, 60);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          await tester.pumpAndSettle();
+
+          // Outside fullscreen, the chapter progress bar shows "60% del cap."
+          expect(find.text('60% del cap.'), findsOneWidget);
+
+          // Toggle 1-tap manual bookmark in AppBar.
+          await tester.tap(find.byIcon(Icons.bookmark_border));
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          await tester.pumpAndSettle();
+          expect(find.byIcon(Icons.bookmark), findsOneWidget);
+
+          // Enter fullscreen -> chapter progress bar hides cleanly.
+          await tester.tap(find.byIcon(Icons.fullscreen));
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pumpAndSettle();
+          expect(find.text('60% del cap.'), findsNothing);
+
+          // Exit fullscreen, open Índice -> Marcadores tab shows both auto & manual bookmarks.
+          await tester.tap(find.byIcon(Icons.fullscreen_exit));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Índice'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Marcadores'));
+          await tester.pumpAndSettle();
+
+          expect(find.text('Progreso automático'), findsOneWidget);
+          expect(find.text('Marcadores guardados (1)'), findsOneWidget);
 
           await tester.pumpWidget(const SizedBox.shrink());
           await Future<void>.delayed(const Duration(milliseconds: 20));

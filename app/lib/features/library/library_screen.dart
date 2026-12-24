@@ -238,26 +238,32 @@ class _BookCard extends StatelessWidget {
   final BookRecord book;
   final ReaderAppState appState;
 
-  String _readingSubtitle() {
-    final readPct = (book.readingProgress * 100).round();
-    final chapter = book.chapterTitleForBatch(book.furthestBatchIndex);
+  String _readingSubtitle(BookReadingMetrics metrics) {
+    final readPct = metrics.bookProgressPercent;
     if (book.status == BookStatus.preparing) {
       return 'Preparando PDF…';
     }
     if (book.status == BookStatus.converting) {
       return readPct > 0
-          ? '$readPct% leído • Generando audio…'
+          ? '$readPct% del libro • Generando audio…'
           : 'Generando audio…';
     }
     if (book.status == BookStatus.error) {
       return 'Error • ${book.language.toUpperCase()}';
     }
     if (readPct > 0) {
-      return chapter != null && chapter.isNotEmpty
-          ? '$readPct% leído • $chapter'
-          : '$readPct% leído • ${book.language.toUpperCase()}';
+      return '$readPct% del libro • ${book.language.toUpperCase()}';
     }
     return 'Sin empezar • ${book.language.toUpperCase()}';
+  }
+
+  String? _chapterProgressSubtitle(BookReadingMetrics metrics) {
+    final chapter = metrics.currentChapter;
+    final chapPct = metrics.chapterProgressPercent;
+    if (chapter == null || chapPct == null || metrics.bookProgress <= 0) {
+      return null;
+    }
+    return '${chapter.title} • $chapPct% del cap.';
   }
 
   void _showStatsForNerds(BuildContext context) {
@@ -362,6 +368,8 @@ class _BookCard extends StatelessWidget {
     final canConvert =
         !appState.conversionService.isRunning && book.status != BookStatus.ready;
     final colorScheme = Theme.of(context).colorScheme;
+    final metrics = BookReadingMetrics.compute(book: book);
+    final chapterLine = _chapterProgressSubtitle(metrics);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -407,11 +415,21 @@ class _BookCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          _readingSubtitle(),
+                          _readingSubtitle(metrics),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
+                        if (chapterLine != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            chapterLine,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: colorScheme.primary),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -491,10 +509,10 @@ class _BookCard extends StatelessWidget {
                   ),
                 ),
               ],
-              if (book.totalBatches > 0 && book.readingProgress > 0) ...[
+              if (book.totalBatches > 0 && metrics.bookProgress > 0) ...[
                 const SizedBox(height: 10),
                 LinearProgressIndicator(
-                  value: book.readingProgress,
+                  value: metrics.bookProgress,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ],

@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 5;
+  static const _dbVersion = 6;
 
   Database? _db;
 
@@ -47,6 +47,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         }
         if (oldVersion < 5) {
           await _ensureReadingProgressColumns(db);
+        }
+        if (oldVersion < 6) {
+          await _ensureBookmarksTable(db);
         }
       },
     );
@@ -107,9 +110,44 @@ class ReaderDatabase implements OwnedRuntimeStore {
         value TEXT NOT NULL
       )
     ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'manual',
+        batch_index INTEGER NOT NULL,
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        label TEXT NOT NULL DEFAULT '',
+        excerpt TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      )
+    ''');
   }
 
   bool _checkedProgressColumns = false;
+  bool _checkedBookmarksTable = false;
+
+  Future<void> _ensureBookmarksTable(Database db) async {
+    if (_checkedBookmarksTable) return;
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'manual',
+        batch_index INTEGER NOT NULL,
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        label TEXT NOT NULL DEFAULT '',
+        excerpt TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      )
+    ''');
+    _checkedBookmarksTable = true;
+  }
 
   Future<void> _ensureReadingProgressColumns(Database db) async {
     if (_checkedProgressColumns) return;
@@ -197,6 +235,8 @@ class ReaderDatabase implements OwnedRuntimeStore {
 
   Future<void> deleteBook(String bookId) async {
     final db = await database;
+    await _ensureBookmarksTable(db);
+    await db.delete('bookmarks', where: 'book_id = ?', whereArgs: [bookId]);
     await db.delete('audio_batches', where: 'book_id = ?', whereArgs: [bookId]);
     await db.delete('books', where: 'id = ?', whereArgs: [bookId]);
   }
@@ -208,7 +248,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
   }) async {
     final db = await database;
     await _ensureReadingProgressColumns(db);
-    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await _ensureBookmarksTable(db);
+    final now = DateTime.now().toUtc();
+    final nowIso = now.toIso8601String();
     final rows = await db.query(
       'books',
       columns: ['furthest_batch_index', 'furthest_position_ms'],
@@ -217,15 +259,15 @@ class ReaderDatabase implements OwnedRuntimeStore {
     );
     var furthestBatch = batchIndex;
     var furthestPos = positionMs;
+    var advancedFurthest = true;
     if (rows.isNotEmpty) {
       final existingBatch = (rows.first['furthest_batch_index'] as int?) ?? 0;
       final existingPos = (rows.first['furthest_position_ms'] as int?) ?? 0;
       if (existingBatch > batchIndex ||
           (existingBatch == batchIndex && existingPos > positionMs)) {
-        // Keep the automatic furthest bookmark intact when the user jumps back
-        // to re-read an earlier section.
         furthestBatch = existingBatch;
         furthestPos = existingPos;
+        advancedFurthest = false;
       }
     }
     await db.update(
@@ -241,21 +283,82 @@ class ReaderDatabase implements OwnedRuntimeStore {
       where: 'id = ?',
       whereArgs: [bookId],
     );
+
+    if (advancedFurthest) {
+      await _upsertAutoFurthestBookmarkRow(
+        db,
+        bookId: bookId,
+        batchIndex: furthestBatch,
+        positionMs: furthestPos,
+        nowIso: nowIso,
+      );
+    }
+  }
+
+  Future<void> _upsertAutoFurthestBookmarkRow(
+    Database db, {
+    required String bookId,
+    required int batchIndex,
+    required int positionMs,
+    required String nowIso,
+    String label = '',
+    String excerpt = '',
+  }) async {
+    var resolvedLabel = label;
+    var resolvedExcerpt = excerpt;
+    if (resolvedLabel.isEmpty || resolvedExcerpt.isEmpty) {
+      final bRows = await db.query(
+        'audio_batches',
+        columns: ['chapter_title', 'preview_text'],
+        where: 'book_id = ? AND batch_index = ?',
+        whereArgs: [bookId, batchIndex],
+      );
+      if (bRows.isNotEmpty) {
+        if (resolvedLabel.isEmpty) {
+          resolvedLabel = bRows.first['chapter_title'] as String? ?? '';
+        }
+        if (resolvedExcerpt.isEmpty) {
+          resolvedExcerpt = bRows.first['preview_text'] as String? ?? '';
+        }
+      }
+    }
+    await db.insert(
+      'bookmarks',
+      {
+        'id': BookmarkRecord.autoFurthestId(bookId),
+        'book_id': bookId,
+        'kind': BookmarkKind.autoFurthest.id,
+        'batch_index': batchIndex,
+        'position_ms': positionMs,
+        'label': resolvedLabel,
+        'excerpt': resolvedExcerpt,
+        'created_at': nowIso,
+        'updated_at': nowIso,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   /// Manually moves the user's automatic reading bookmark forward OR backward
   /// (e.g. "Fijar mi progreso aquí" after falling asleep or reading on paper).
+  /// Also updates `last_batch_index` so an old playback position cannot
+  /// immediately overwrite the manual override on the next checkpoint tick.
   Future<void> setFurthestBookmark(
     String bookId, {
     required int batchIndex,
     int positionMs = 0,
+    String label = '',
+    String excerpt = '',
   }) async {
     final db = await database;
     await _ensureReadingProgressColumns(db);
+    await _ensureBookmarksTable(db);
     final nowIso = DateTime.now().toUtc().toIso8601String();
     await db.update(
       'books',
       {
+        'last_batch_index': batchIndex,
+        'last_position_ms': positionMs,
         'furthest_batch_index': batchIndex,
         'furthest_position_ms': positionMs,
         'last_read_at': nowIso,
@@ -264,6 +367,43 @@ class ReaderDatabase implements OwnedRuntimeStore {
       where: 'id = ?',
       whereArgs: [bookId],
     );
+    await _upsertAutoFurthestBookmarkRow(
+      db,
+      bookId: bookId,
+      batchIndex: batchIndex,
+      positionMs: positionMs,
+      nowIso: nowIso,
+      label: label,
+      excerpt: excerpt,
+    );
+  }
+
+  Future<List<BookmarkRecord>> listBookmarksForBook(String bookId) async {
+    final db = await database;
+    await _ensureBookmarksTable(db);
+    final rows = await db.query(
+      'bookmarks',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      orderBy: "CASE WHEN kind = 'auto_furthest' THEN 0 ELSE 1 END, updated_at DESC",
+    );
+    return rows.map(BookmarkRecord.fromMap).toList();
+  }
+
+  Future<void> upsertBookmark(BookmarkRecord bookmark) async {
+    final db = await database;
+    await _ensureBookmarksTable(db);
+    await db.insert(
+      'bookmarks',
+      bookmark.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteBookmark(String bookmarkId) async {
+    final db = await database;
+    await _ensureBookmarksTable(db);
+    await db.delete('bookmarks', where: 'id = ?', whereArgs: [bookmarkId]);
   }
 
   Future<void> upsertBatches(List<AudioBatchRecord> batches) async {
@@ -357,6 +497,21 @@ class ReaderDatabase implements OwnedRuntimeStore {
       CREATE TABLE IF NOT EXISTS app_prefs (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'manual',
+        batch_index INTEGER NOT NULL,
+        position_ms INTEGER NOT NULL DEFAULT 0,
+        label TEXT NOT NULL DEFAULT '',
+        excerpt TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       )
     ''');
   }

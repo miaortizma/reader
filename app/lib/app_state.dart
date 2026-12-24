@@ -224,13 +224,64 @@ class ReaderAppState extends ChangeNotifier {
     String bookId, {
     required int batchIndex,
     int positionMs = 0,
+    String label = '',
+    String excerpt = '',
   }) async {
     await db.setFurthestBookmark(
       bookId,
       batchIndex: batchIndex,
       positionMs: positionMs,
+      label: label,
+      excerpt: excerpt,
     );
     await refreshBooks();
+  }
+
+  Future<List<BookmarkRecord>> listBookmarksForBook(String bookId) {
+    return db.listBookmarksForBook(bookId);
+  }
+
+  /// Adds a manual bookmark at [batchIndex] (or removes it if one already
+  /// exists at the exact same batchIndex, returning `true` when added).
+  Future<bool> toggleManualBookmark({
+    required String bookId,
+    required int batchIndex,
+    int positionMs = 0,
+    String label = '',
+    String excerpt = '',
+  }) async {
+    final existing = await db.listBookmarksForBook(bookId);
+    final match = existing.where(
+      (b) => b.kind == BookmarkKind.manual && b.batchIndex == batchIndex,
+    );
+    if (match.isNotEmpty) {
+      for (final b in match) {
+        await db.deleteBookmark(b.id);
+      }
+      _safeNotify();
+      return false;
+    }
+    final now = DateTime.now().toUtc();
+    await db.upsertBookmark(
+      BookmarkRecord(
+        id: const Uuid().v4(),
+        bookId: bookId,
+        kind: BookmarkKind.manual,
+        batchIndex: batchIndex,
+        positionMs: positionMs,
+        label: label,
+        excerpt: excerpt,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+    _safeNotify();
+    return true;
+  }
+
+  Future<void> deleteBookmark(String bookmarkId) async {
+    await db.deleteBookmark(bookmarkId);
+    _safeNotify();
   }
 
   Future<void> refreshAuth() async {

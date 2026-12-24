@@ -215,10 +215,13 @@ class AudioPlayerService {
     await _persistCheckpoint(clamped);
   }
 
-  Future<void> seekToBatch(int index) => _serialized(() async {
+  Future<void> seekToBatch(
+    int index, {
+    Duration position = Duration.zero,
+  }) => _serialized(() async {
     if (index < 0 || index >= _loadedBatches.length) return;
-    await _player.seek(Duration.zero, index: index);
-    await _persistCheckpoint(Duration.zero, forcedIndex: index);
+    await _player.seek(position, index: index);
+    await _persistCheckpoint(position, forcedIndex: index);
   });
 
   Future<void> setSpeed(double speed) async {
