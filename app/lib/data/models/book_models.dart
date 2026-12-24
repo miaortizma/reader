@@ -396,6 +396,7 @@ class AudioBatchRecord {
     this.status = 'pending',
     this.previewText = '',
     this.chunkTimings = const [],
+    this.pageNumber = 0,
   });
 
   final String bookId;
@@ -407,6 +408,7 @@ class AudioBatchRecord {
   final String status;
   final String previewText;
   final List<ChunkTiming> chunkTimings;
+  final int pageNumber;
 
   bool get isDone => status == 'done' && localAudioPath != null;
 
@@ -426,6 +428,7 @@ class AudioBatchRecord {
     'chunk_timings_json': chunkTimings.isEmpty
         ? ''
         : jsonEncode(chunkTimings.map((c) => c.toJson()).toList()),
+    'page_number': pageNumber,
   };
 
   factory AudioBatchRecord.fromMap(Map<String, Object?> map) {
@@ -453,6 +456,7 @@ class AudioBatchRecord {
       status: map['status'] as String? ?? 'pending',
       previewText: map['preview_text'] as String? ?? '',
       chunkTimings: timings,
+      pageNumber: (map['page_number'] as int?) ?? 0,
     );
   }
 }

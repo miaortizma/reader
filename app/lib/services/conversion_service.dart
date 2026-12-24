@@ -440,6 +440,7 @@ tts_runner.synthesize_batch(
           chapterTitle: b.chapterTitle,
           previewText: b.previewText,
           status: 'pending',
+          pageNumber: b.pageNumber,
         );
       }).toList();
       await _db.upsertBatches(mergedBatches);

@@ -254,4 +254,22 @@ void main() {
       expect(simulated.map((b) => b.batchIndex).toList(), [10, 30, 50, 60]);
     });
   });
+
+  group('LocalPdfProcessor — Per-Batch Page Tracking', () {
+    test('assigns exact 1-based pageNumber to every batch across multi-page chapters', () {
+      final manifest = LocalPdfProcessor.preparePagesToManifest(
+        rawPages: [
+          'Page one has a full opening sentence for testing page tracking.',
+          'Page two continues the same chapter with another clear sentence.',
+          'Page three finishes the chapter cleanly on the third PDF page.',
+        ],
+        chunksPerBatch: 1,
+      );
+
+      expect(manifest.batches.length, 3);
+      expect(manifest.batches[0].pageNumber, 1);
+      expect(manifest.batches[1].pageNumber, 2);
+      expect(manifest.batches[2].pageNumber, 3);
+    });
+  });
 }

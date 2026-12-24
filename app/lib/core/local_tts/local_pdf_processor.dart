@@ -36,11 +36,13 @@ class LocalTextChunk {
     required this.chunkIndex,
     required this.chapterIndex,
     required this.text,
+    this.pageNumber = 1,
   });
 
   final int chunkIndex;
   final int chapterIndex;
   final String text;
+  final int pageNumber;
 }
 
 class LocalBatch {
@@ -49,12 +51,14 @@ class LocalBatch {
     required this.chapterIndex,
     required this.chapterTitle,
     required this.chunks,
+    this.pageNumber = 1,
   });
 
   final int batchIndex;
   final int chapterIndex;
   final String chapterTitle;
   final List<LocalTextChunk> chunks;
+  final int pageNumber;
 
   String get previewText => chunks.isEmpty
       ? ''
@@ -506,32 +510,36 @@ class LocalPdfProcessor {
 
     for (var chapIdx = 0; chapIdx < chapters.length; chapIdx++) {
       final chap = chapters[chapIdx];
-      final chunkTexts = splitIntoTtsChunks(
-        chap.text,
-        maxChars: maxChunkChars,
-      );
-      if (chunkTexts.isEmpty) continue;
-
       final chapChunks = <LocalTextChunk>[];
-      for (final text in chunkTexts) {
-        chapChunks.add(
-          LocalTextChunk(
-            chunkIndex: globalChunkIdx++,
-            chapterIndex: chapIdx,
-            text: text,
-          ),
+      for (final seg in chap.pageSegments) {
+        final chunkTexts = splitIntoTtsChunks(
+          seg.text,
+          maxChars: maxChunkChars,
         );
+        for (final text in chunkTexts) {
+          chapChunks.add(
+            LocalTextChunk(
+              chunkIndex: globalChunkIdx++,
+              chapterIndex: chapIdx,
+              text: text,
+              pageNumber: seg.pageNumber,
+            ),
+          );
+        }
       }
+      if (chapChunks.isEmpty) continue;
 
       final startBatch = batchIdx;
       for (var i = 0; i < chapChunks.length; i += chunksPerBatch) {
         final end = (i + chunksPerBatch).clamp(0, chapChunks.length);
+        final sub = chapChunks.sublist(i, end);
         batches.add(
           LocalBatch(
             batchIndex: batchIdx++,
             chapterIndex: chapIdx,
             chapterTitle: chap.title,
-            chunks: chapChunks.sublist(i, end),
+            chunks: sub,
+            pageNumber: sub.first.pageNumber,
           ),
         );
       }
@@ -820,12 +828,16 @@ class LocalPdfProcessor {
         final label = totalPages <= sectionSize
             ? 'Documento completo'
             : 'Sección ${chapters.length + 1} (págs. ${start + 1}-${end + 1})';
-        final text = cleanedPages.sublist(start, end + 1).join('\n\n');
-        if (text.trim().isNotEmpty) {
+        final segments = <({int pageNumber, String text})>[
+          for (var pIdx = start; pIdx <= end; pIdx++)
+            if (cleanedPages[pIdx].trim().isNotEmpty)
+              (pageNumber: pIdx + 1, text: cleanedPages[pIdx]),
+        ];
+        if (segments.isNotEmpty) {
           chapters.add(
             _BuiltChapter(
               title: label,
-              text: text,
+              pageSegments: segments,
               pageIndex: start,
               level: 0,
               source: 'pages',
@@ -855,13 +867,16 @@ class LocalPdfProcessor {
 
     final chapters = <_BuiltChapter>[];
     if (distinct.first.pageIndex > 0) {
-      final introText =
-          cleanedPages.sublist(0, distinct.first.pageIndex).join('\n\n');
-      if (introText.trim().isNotEmpty) {
+      final introSegments = <({int pageNumber, String text})>[
+        for (var pIdx = 0; pIdx < distinct.first.pageIndex; pIdx++)
+          if (cleanedPages[pIdx].trim().isNotEmpty)
+            (pageNumber: pIdx + 1, text: cleanedPages[pIdx]),
+      ];
+      if (introSegments.isNotEmpty) {
         chapters.add(
           _BuiltChapter(
             title: 'Inicio / Portada',
-            text: introText,
+            pageSegments: introSegments,
             pageIndex: 0,
             level: 0,
             source: distinct.first.source,
@@ -876,12 +891,16 @@ class LocalPdfProcessor {
           ? distinct[i + 1].pageIndex - 1
           : totalPages - 1;
       if (endIdx < startIdx) continue;
-      final text = cleanedPages.sublist(startIdx, endIdx + 1).join('\n\n');
-      if (text.trim().isNotEmpty) {
+      final segments = <({int pageNumber, String text})>[
+        for (var pIdx = startIdx; pIdx <= endIdx; pIdx++)
+          if (cleanedPages[pIdx].trim().isNotEmpty)
+            (pageNumber: pIdx + 1, text: cleanedPages[pIdx]),
+      ];
+      if (segments.isNotEmpty) {
         chapters.add(
           _BuiltChapter(
             title: item.title,
-            text: text,
+            pageSegments: segments,
             pageIndex: startIdx,
             level: item.level,
             source: item.source,
@@ -896,14 +915,14 @@ class LocalPdfProcessor {
 class _BuiltChapter {
   const _BuiltChapter({
     required this.title,
-    required this.text,
+    required this.pageSegments,
     required this.pageIndex,
     required this.level,
     required this.source,
   });
 
   final String title;
-  final String text;
+  final List<({int pageNumber, String text})> pageSegments;
   final int pageIndex;
   final int level;
   final String source;

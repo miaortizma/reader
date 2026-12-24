@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reader/app_state.dart';
+import 'package:reader/core/pdf/native_pdf_page_renderer.dart';
 import 'package:reader/data/db/reader_database.dart';
 import 'package:reader/data/models/book_models.dart';
 import 'package:reader/features/player/player_screen.dart';
@@ -186,10 +188,44 @@ class _FakeAudioPlayer implements AudioPlayer {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _FakePdfPageRenderer implements PdfPageRenderer {
+  _FakePdfPageRenderer({this.pageCount = 5});
+
+  final int pageCount;
+  final List<int> renderedPageIndices = [];
+
+  // Minimal valid 1x1 transparent PNG.
+  static final Uint8List _png1x1 = Uint8List.fromList(const [
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+  ]);
+
+  @override
+  Future<int> getPageCount(String pdfPath) async => pageCount;
+
+  @override
+  Future<Uint8List?> renderPage(
+    String pdfPath, {
+    required int pageIndex,
+    int width = 900,
+  }) async {
+    renderedPageIndices.add(pageIndex);
+    return _png1x1;
+  }
+}
+
 class _BehavioralTestAppState extends ReaderAppState {
   _BehavioralTestAppState({
     required super.db,
     required super.playerService,
+    super.pdfPageRenderer,
     this.onStartConversion,
   }) {
     isLoading = false;
@@ -1152,6 +1188,119 @@ void main() {
 
           expect(find.text('Progreso automático'), findsOneWidget);
           expect(find.text('Marcadores guardados (1)'), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 10: side-by-side PDF debug split view toggles in 1 tap and auto-syncs page image with active batch',
+      (tester) async {
+        tester.view.physicalSize = const Size(915, 412);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final fakeRenderer = _FakePdfPageRenderer(pageCount: 5);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 24);
+
+          final book = BookRecord(
+            id: 'book-debug-pdf',
+            title: 'PDF Audit Book',
+            pdfLocalPath: '/tmp/audit.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 3,
+            completedBatches: 3,
+            lastBatchIndex: 0,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 2,
+                startBatchIndex: 0,
+                endBatchIndex: 2,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches(const [
+            AudioBatchRecord(
+              bookId: 'book-debug-pdf',
+              batchIndex: 0,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              localAudioPath: '/tmp/a0.wav',
+              durationSec: 5.0,
+              status: 'done',
+              previewText: 'Batch zero from PDF page two.',
+              pageNumber: 2,
+            ),
+            AudioBatchRecord(
+              bookId: 'book-debug-pdf',
+              batchIndex: 1,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              localAudioPath: '/tmp/a1.wav',
+              durationSec: 5.0,
+              status: 'done',
+              previewText: 'Batch one from PDF page four.',
+              pageNumber: 4,
+            ),
+            AudioBatchRecord(
+              bookId: 'book-debug-pdf',
+              batchIndex: 2,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              localAudioPath: '/tmp/a2.wav',
+              durationSec: 5.0,
+              status: 'done',
+              previewText: 'Batch two from PDF page five.',
+              pageNumber: 5,
+            ),
+          ]);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+            pdfPageRenderer: fakeRenderer,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          await tester.pumpAndSettle();
+
+          // Tap the 1-tap Debug PDF Compare toggle -> opens split view on PDF Page 2.
+          await tester.tap(find.byIcon(Icons.compare_outlined));
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          expect(find.text('PDF Pág. 2/5'), findsOneWidget);
+          expect(fakeRenderer.renderedPageIndices, contains(1)); // 0-based page 2
+
+          // Advance playback to batch 1 (pageNumber 4) -> right pane auto-syncs to PDF Page 4!
+          fakePlayer.advanceToPlaylistIndex(1);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          expect(find.text('PDF Pág. 4/5'), findsOneWidget);
+          expect(fakeRenderer.renderedPageIndices, contains(3)); // 0-based page 4
 
           await tester.pumpWidget(const SizedBox.shrink());
           await Future<void>.delayed(const Duration(milliseconds: 20));

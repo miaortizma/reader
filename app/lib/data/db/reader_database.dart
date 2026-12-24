@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 6;
+  static const _dbVersion = 7;
 
   Database? _db;
 
@@ -50,6 +50,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         }
         if (oldVersion < 6) {
           await _ensureBookmarksTable(db);
+        }
+        if (oldVersion < 7) {
+          await _ensureBatchPageColumn(db);
         }
       },
     );
@@ -91,6 +94,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
         status TEXT NOT NULL DEFAULT 'pending',
         preview_text TEXT NOT NULL DEFAULT '',
         chunk_timings_json TEXT NOT NULL DEFAULT '',
+        page_number INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (book_id, batch_index),
         FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       )
@@ -129,6 +133,19 @@ class ReaderDatabase implements OwnedRuntimeStore {
 
   bool _checkedProgressColumns = false;
   bool _checkedBookmarksTable = false;
+  bool _checkedBatchPageColumn = false;
+
+  Future<void> _ensureBatchPageColumn(Database db) async {
+    if (_checkedBatchPageColumn) return;
+    final cols = await db.rawQuery('PRAGMA table_info(audio_batches)');
+    final names = cols.map((c) => c['name'] as String).toSet();
+    if (!names.contains('page_number')) {
+      await db.execute(
+        'ALTER TABLE audio_batches ADD COLUMN page_number INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    _checkedBatchPageColumn = true;
+  }
 
   Future<void> _ensureBookmarksTable(Database db) async {
     if (_checkedBookmarksTable) return;
@@ -408,6 +425,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
 
   Future<void> upsertBatches(List<AudioBatchRecord> batches) async {
     final db = await database;
+    await _ensureBatchPageColumn(db);
     final batch = db.batch();
     for (final item in batches) {
       batch.insert(

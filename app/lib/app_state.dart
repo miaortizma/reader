@@ -12,6 +12,7 @@ import 'core/colab/mcp_client.dart';
 import 'core/colab/runtime_manager.dart';
 import 'core/local_tts/kokoro_model_manager.dart';
 import 'core/local_tts/local_pdf_processor.dart';
+import 'core/pdf/native_pdf_page_renderer.dart';
 import 'data/db/reader_database.dart';
 import 'data/models/book_models.dart';
 import 'services/audio_player_service.dart';
@@ -45,6 +46,7 @@ class ReaderAppState extends ChangeNotifier {
     KokoroModelManager? kokoroModelManager,
     ConversionService? conversionService,
     AudioPlayerService? playerService,
+    PdfPageRenderer? pdfPageRenderer,
   }) {
     this.db = db ?? ReaderDatabase();
     this.authService = authService ?? ColabAuthService();
@@ -67,6 +69,7 @@ class ReaderAppState extends ChangeNotifier {
         );
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
+    this.pdfPageRenderer = pdfPageRenderer ?? NativePdfPageRenderer();
 
     _progressSub = this.conversionService.progressStream.listen((progress) {
       activeProgress = progress;
@@ -82,6 +85,7 @@ class ReaderAppState extends ChangeNotifier {
   late final KokoroModelManager kokoroModelManager;
   late final ConversionService conversionService;
   late final AudioPlayerService playerService;
+  late final PdfPageRenderer pdfPageRenderer;
 
   StreamSubscription<ConversionProgress>? _progressSub;
 
@@ -400,6 +404,7 @@ class ReaderAppState extends ChangeNotifier {
               chapterTitle: b.chapterTitle,
               previewText: b.chunks.map((c) => c.text).join(' '),
               status: 'pending',
+              pageNumber: b.pageNumber,
             ),
           )
           .toList();

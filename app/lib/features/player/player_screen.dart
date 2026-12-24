@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
 import '../../data/models/book_models.dart';
+import 'pdf_debug_pane.dart';
 
 enum _IndexTab { toc, batches, bookmarks }
 
@@ -74,6 +75,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _speed = 1.0;
   double? _dragValueMs;
   bool _focusMode = false;
+  bool _debugPdfSplit = false;
   Timer? _sleepTimer;
   int? _sleepMinutesRemaining;
 
@@ -804,12 +806,14 @@ class _PlayerScreenState extends State<PlayerScreen>
           child: Row(
             children: [
               Expanded(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 680),
-                    child: _buildKaraokeReader(context, player),
-                  ),
-                ),
+                child: _debugPdfSplit
+                    ? _buildDebugSplitBody(context, player)
+                    : Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 680),
+                          child: _buildKaraokeReader(context, player),
+                        ),
+                      ),
               ),
               const VerticalDivider(width: 1),
               _buildLandscapeSideRail(context, player, hasPlayable),
@@ -861,7 +865,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ? SafeArea(
                     top: _focusMode,
                     bottom: false,
-                    child: _buildKaraokeReader(context, player),
+                    child: _debugPdfSplit
+                        ? _buildDebugSplitBody(context, player)
+                        : _buildKaraokeReader(context, player),
                   )
                 : _buildSectionsList(context),
           ),
@@ -926,6 +932,22 @@ class _PlayerScreenState extends State<PlayerScreen>
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
+                    tooltip: _debugPdfSplit
+                        ? 'Cerrar vista debug PDF'
+                        : 'Comparar con PDF (Debug)',
+                    onPressed: () => setState(() {
+                      _debugPdfSplit = !_debugPdfSplit;
+                      _lastAutoScrolledBatchIndex = null;
+                    }),
+                    icon: Icon(
+                      Icons.compare_outlined,
+                      color: _debugPdfSplit
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
                     tooltip: 'Pantalla completa',
                     onPressed: () {
                       ScaffoldMessenger.of(context).clearSnackBars();
@@ -956,6 +978,53 @@ class _PlayerScreenState extends State<PlayerScreen>
               ],
             ),
       body: buildMainContent(),
+    );
+  }
+
+  int _resolvePdfPageForBatch(AudioBatchRecord? batch) {
+    if (batch == null) return 1;
+    if (batch.pageNumber > 0) return batch.pageNumber;
+    // Fallback for legacy pre-v0.6.0 books: interpolate from TOC entries.
+    for (var i = 0; i < _tocEntries.length; i++) {
+      final entry = _tocEntries[i];
+      if (batch.batchIndex >= entry.startBatchIndex &&
+          batch.batchIndex <= entry.endBatchIndex) {
+        final nextPage = i + 1 < _tocEntries.length
+            ? _tocEntries[i + 1].pageNumber
+            : entry.pageNumber;
+        final spanPages = (nextPage - entry.pageNumber).clamp(0, 500);
+        final spanBatches = (entry.endBatchIndex - entry.startBatchIndex)
+            .clamp(1, 100000);
+        final frac = (batch.batchIndex - entry.startBatchIndex) / spanBatches;
+        return entry.pageNumber + (frac * spanPages).floor();
+      }
+    }
+    return 1;
+  }
+
+  Widget _buildDebugSplitBody(BuildContext context, AudioPlayer player) {
+    return Row(
+      children: [
+        Expanded(child: _buildKaraokeReader(context, player)),
+        const VerticalDivider(width: 1),
+        Expanded(
+          child: StreamBuilder<int?>(
+            stream: player.currentIndexStream,
+            builder: (context, idxSnap) {
+              final activeIdx = _resolveActiveBatchIndex(player, idxSnap.data);
+              final resolvedIdx = activeIdx >= 0 ? activeIdx : 0;
+              final batch = _batchByIndex(resolvedIdx);
+              final pageNumber = _resolvePdfPageForBatch(batch);
+              return PdfDebugPane(
+                pdfPath: widget.book.pdfLocalPath,
+                syncedPageNumber: pageNumber,
+                activeBatchIndex: resolvedIdx,
+                renderer: widget.appState.pdfPageRenderer,
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
@@ -1068,6 +1137,21 @@ class _PlayerScreenState extends State<PlayerScreen>
                   icon: const Icon(Icons.toc),
                 ),
               ],
+            ),
+            IconButton(
+              iconSize: 20,
+              visualDensity: VisualDensity.compact,
+              tooltip: _debugPdfSplit
+                  ? 'Cerrar vista debug PDF'
+                  : 'Comparar con PDF (Debug)',
+              onPressed: () => setState(() {
+                _debugPdfSplit = !_debugPdfSplit;
+                _lastAutoScrolledBatchIndex = null;
+              }),
+              icon: Icon(
+                Icons.compare_outlined,
+                color: _debugPdfSplit ? colorScheme.primary : null,
+              ),
             ),
             if (hasPlayable) ...[
               const Divider(height: 12),
