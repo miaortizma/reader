@@ -746,6 +746,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                 _showSectionsView = false;
               });
             }
+          } else if (widget.appState.playerService.player.playing) {
+            try {
+              await widget.appState.playerService.player.pause();
+            } catch (_) {}
           }
         }
 
@@ -843,7 +847,13 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
 
+    // Pause immediately when jumping to an ungenerated batch so stale audio
+    // from another section never keeps playing (or advances to a random batch)
+    // while waiting for the tapped fragment to finish synthesizing.
     _pendingAutoPlayBatchIndex = batch.batchIndex;
+    try {
+      await widget.appState.playerService.player.pause();
+    } catch (_) {}
 
     if (widget.appState.conversionService.isRunning) {
       final redirected = widget.appState.conversionService.prioritizeBatch(
@@ -851,6 +861,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         batch.batchIndex,
       );
       if (redirected) return;
+      if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(

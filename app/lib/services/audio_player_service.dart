@@ -167,6 +167,11 @@ class AudioPlayerService {
           incomingById[b.batchIndex]!.localAudioPath != b.localAudioPath,
     );
     if (invalidated) {
+      // Pause before reloading an invalidated playlist (e.g. after single-chapter
+      // reprocessing) so ExoPlayer never jumps to and plays batch 0 unexpectedly.
+      try {
+        await _player.pause();
+      } catch (_) {}
       final sources = playable
           .map((b) => AudioSource.file(b.localAudioPath!, tag: b))
           .toList();

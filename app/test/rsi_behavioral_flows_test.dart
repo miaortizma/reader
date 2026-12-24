@@ -1680,5 +1680,121 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 15: tapping an ungenerated batch immediately pauses stale playback and waits cleanly without playing random audio',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 24);
+
+          final book = BookRecord(
+            id: 'book-pending-pause',
+            title: 'Pending Pause Test',
+            pdfLocalPath: '/tmp/pp.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.paused,
+            totalBatches: 3,
+            completedBatches: 1,
+            lastBatchIndex: 0,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 2,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            const AudioBatchRecord(
+              bookId: 'book-pending-pause',
+              batchIndex: 0,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              localAudioPath: '/tmp/pp_0.wav',
+              durationSec: 5.0,
+              status: 'done',
+              previewText: 'First already synthesized paragraph.',
+            ),
+            const AudioBatchRecord(
+              bookId: 'book-pending-pause',
+              batchIndex: 1,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              status: 'pending',
+              previewText: 'Second ungenerated paragraph waiting for audio.',
+            ),
+            const AudioBatchRecord(
+              bookId: 'book-pending-pause',
+              batchIndex: 2,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              status: 'pending',
+              previewText: 'Third ungenerated paragraph.',
+            ),
+          ]);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(home: PlayerScreen(appState: appState, book: book)),
+          );
+          for (var i = 0; i < 40 && find.byType(CustomScrollView).evaluate().isEmpty; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+
+          // Start playing batch 0.
+          await fakePlayer.play();
+          expect(fakePlayer.playing, isTrue);
+
+          // Tap the ungenerated batch 1 -> playback MUST pause immediately!
+          await tester.tap(find.text('Second ungenerated paragraph waiting for audio.'));
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          await tester.pump();
+          expect(fakePlayer.playing, isFalse);
+
+          // Now finish synthesizing batch 1 -> auto-plays batch 1 (and NOT batch 0).
+          await db.markBatchCompleted(
+            bookId: book.id,
+            batchIndex: 1,
+            localAudioPath: '/tmp/pp_1.wav',
+            durationSec: 4.0,
+            chunkTimings: const [
+              ChunkTiming(
+                startSec: 0,
+                endSec: 4,
+                text: 'Second ungenerated paragraph waiting for audio.',
+              ),
+            ],
+          );
+          appState.notifyListeners();
+          for (var i = 0; i < 40 && !fakePlayer.playing; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await tester.pump();
+          }
+          expect(fakePlayer.playing, isTrue);
+          expect(fakePlayer.currentIndex, 1);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
   });
 }
