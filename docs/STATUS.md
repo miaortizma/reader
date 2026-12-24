@@ -1,10 +1,10 @@
 # Reader — Project Status
 
-**Current Release:** `v0.6.0` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
+**Current Release:** `v0.7.0` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
 **Primary Platform:** Android (`arm64-v8a`, `minSdk 24`, offline-first Flutter)
 
-## Shipped Capabilities (`v0.6.0`)
-- **Side-by-Side PDF Debug Split View (`docs/specs/002-pdf-debug-split-view/spec.md`):** 1-tap toggle (`Icons.compare_outlined`) splits the reader 50/50 with the exact synced source PDF page rendered natively via Android `PdfRenderer` (zero new dependencies, LRU-cached, pinch-to-zoom 1x–4x, `<`/`>` nudge + resync, exact per-batch `page_number` in DB v7).
+## Shipped Capabilities (`v0.7.0`)
+- **Direct PDF Karaoke Overlay & Side-by-Side Debug Split View (`docs/specs/002-pdf-debug-split-view/spec.md`):** 1-tap toggle (`Icons.compare_outlined`) opens a 50/50 split view (karaoke text | synced source PDF page via native Android `PdfRenderer`), with live word-by-word karaoke highlighting painted directly on top of the PDF via normalized `syncfusion_flutter_pdf` word bounding boxes, plus a 1-tap `Icons.open_in_full` toggle for 100% Full-Screen PDF Karaoke mode adapted to any screen size or zoom level.
 - **100% Offline Local TTS:** `sherpa_onnx 2.0.4` running Kokoro-82M INT8 in a persistent warm `Isolate` (sentence-level streaming, Spanish + English hybrid phonemizers, kerning/contraction PDF text healing).
 - **Interactive Navigation & Karaoke:** PDF bookmark/heading TOC parser, bidirectional infinite-scroll karaoke with `RenderBox` viewport alignment, weighted word highlighting, Portrait Focus Mode, and full-height Landscape side-rail layout.
 - **Unified Bookmarks & Reading Progress:** Single `bookmarks` SQLite table (`auto_furthest` + `manual`), `BookReadingMetrics` (chapter % + total book %), non-fullscreen chapter progress bar, `Marcadores` tab, smart 2s resume rewind, and `Estadísticas técnicas` (Stats for nerds) in Library menu.

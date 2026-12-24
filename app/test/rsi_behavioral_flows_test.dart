@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reader/app_state.dart';
 import 'package:reader/core/pdf/native_pdf_page_renderer.dart';
+import 'package:reader/core/pdf/pdf_word_layout.dart';
 import 'package:reader/data/db/reader_database.dart';
 import 'package:reader/data/models/book_models.dart';
 import 'package:reader/features/player/player_screen.dart';
@@ -221,11 +222,34 @@ class _FakePdfPageRenderer implements PdfPageRenderer {
   }
 }
 
+class _FakePdfWordLayoutExtractor implements PdfWordLayoutExtractor {
+  @override
+  Future<PdfPageWordLayout?> extractPageWords(
+    String pdfPath, {
+    required int pageIndex,
+  }) async {
+    return PdfPageWordLayout(
+      pageIndex: pageIndex,
+      pageWidth: 612,
+      pageHeight: 792,
+      words: const [
+        PdfWordBox(text: 'Batch', normLeft: 0.1, normTop: 0.2, normWidth: 0.1, normHeight: 0.02),
+        PdfWordBox(text: 'zero', normLeft: 0.22, normTop: 0.2, normWidth: 0.08, normHeight: 0.02),
+        PdfWordBox(text: 'from', normLeft: 0.32, normTop: 0.2, normWidth: 0.08, normHeight: 0.02),
+        PdfWordBox(text: 'PDF', normLeft: 0.42, normTop: 0.2, normWidth: 0.07, normHeight: 0.02),
+        PdfWordBox(text: 'page', normLeft: 0.51, normTop: 0.2, normWidth: 0.08, normHeight: 0.02),
+        PdfWordBox(text: 'two.', normLeft: 0.61, normTop: 0.2, normWidth: 0.08, normHeight: 0.02),
+      ],
+    );
+  }
+}
+
 class _BehavioralTestAppState extends ReaderAppState {
   _BehavioralTestAppState({
     required super.db,
     required super.playerService,
     super.pdfPageRenderer,
+    super.pdfWordLayoutExtractor,
     this.onStartConversion,
   }) {
     isLoading = false;
@@ -1276,6 +1300,7 @@ void main() {
             db: db,
             playerService: playerService,
             pdfPageRenderer: fakeRenderer,
+            pdfWordLayoutExtractor: _FakePdfWordLayoutExtractor(),
           );
 
           await tester.pumpWidget(
@@ -1292,7 +1317,19 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(find.text('PDF Pág. 2/5'), findsOneWidget);
+          expect(find.byKey(const ValueKey('pdf_karaoke_overlay')), findsOneWidget);
           expect(fakeRenderer.renderedPageIndices, contains(1)); // 0-based page 2
+
+          // Expand to 100% Full-Screen PDF Karaoke mode (hides left text list).
+          await tester.tap(find.byIcon(Icons.open_in_full));
+          await tester.pumpAndSettle();
+          expect(find.byType(CustomScrollView), findsNothing);
+          expect(find.byKey(const ValueKey('pdf_karaoke_overlay')), findsOneWidget);
+
+          // Collapse back to 50/50 split view.
+          await tester.tap(find.byIcon(Icons.close_fullscreen));
+          await tester.pumpAndSettle();
+          expect(find.byType(CustomScrollView), findsOneWidget);
 
           // Advance playback to batch 1 (pageNumber 4) -> right pane auto-syncs to PDF Page 4!
           fakePlayer.advanceToPlaylistIndex(1);

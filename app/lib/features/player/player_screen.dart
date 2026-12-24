@@ -76,6 +76,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   double? _dragValueMs;
   bool _focusMode = false;
   bool _debugPdfSplit = false;
+  bool _fullPdfKaraoke = false;
   Timer? _sleepTimer;
   int? _sleepMinutesRemaining;
 
@@ -1003,29 +1004,80 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Widget _buildDebugSplitBody(BuildContext context, AudioPlayer player) {
+    final pdfPane = StreamBuilder<int?>(
+      stream: player.currentIndexStream,
+      builder: (context, idxSnap) {
+        final activeIdx = _resolveActiveBatchIndex(player, idxSnap.data);
+        final resolvedIdx = activeIdx >= 0 ? activeIdx : 0;
+        final batch = _batchByIndex(resolvedIdx);
+        final pageNumber = _resolvePdfPageForBatch(batch);
+
+        return StreamBuilder<Duration>(
+          stream: player.positionStream,
+          builder: (context, posSnap) {
+            final posSec =
+                (posSnap.data ?? player.position).inMilliseconds / 1000.0;
+            final spoken = _resolveActiveSpokenWords(batch, posSec);
+            return PdfDebugPane(
+              pdfPath: widget.book.pdfLocalPath,
+              syncedPageNumber: pageNumber,
+              activeBatchIndex: resolvedIdx,
+              renderer: widget.appState.pdfPageRenderer,
+              wordLayoutExtractor: widget.appState.pdfWordLayoutExtractor,
+              spokenWords: spoken.words,
+              activeWordIndex: spoken.activeWordIdx,
+              isFullPdfMode: _fullPdfKaraoke,
+              onToggleFullPdfMode: () =>
+                  setState(() => _fullPdfKaraoke = !_fullPdfKaraoke),
+            );
+          },
+        );
+      },
+    );
+
+    if (_fullPdfKaraoke) {
+      return pdfPane;
+    }
+
     return Row(
       children: [
         Expanded(child: _buildKaraokeReader(context, player)),
         const VerticalDivider(width: 1),
-        Expanded(
-          child: StreamBuilder<int?>(
-            stream: player.currentIndexStream,
-            builder: (context, idxSnap) {
-              final activeIdx = _resolveActiveBatchIndex(player, idxSnap.data);
-              final resolvedIdx = activeIdx >= 0 ? activeIdx : 0;
-              final batch = _batchByIndex(resolvedIdx);
-              final pageNumber = _resolvePdfPageForBatch(batch);
-              return PdfDebugPane(
-                pdfPath: widget.book.pdfLocalPath,
-                syncedPageNumber: pageNumber,
-                activeBatchIndex: resolvedIdx,
-                renderer: widget.appState.pdfPageRenderer,
-              );
-            },
-          ),
-        ),
+        Expanded(child: pdfPane),
       ],
     );
+  }
+
+  ({List<String> words, int activeWordIdx}) _resolveActiveSpokenWords(
+    AudioBatchRecord? batch,
+    double posSec,
+  ) {
+    if (batch == null) return (words: const [], activeWordIdx: 0);
+    if (batch.chunkTimings.isNotEmpty) {
+      var chosen = batch.chunkTimings.first;
+      for (final c in batch.chunkTimings) {
+        if (posSec >= c.startSec && posSec <= c.endSec + 0.35) {
+          chosen = c;
+          break;
+        }
+        if (posSec > c.endSec) {
+          chosen = c;
+        }
+      }
+      final words = chosen.text
+          .split(RegExp(r'\s+'))
+          .where((w) => w.isNotEmpty)
+          .toList();
+      final dur = (chosen.endSec - chosen.startSec).clamp(0.1, 600.0);
+      final frac = ((posSec - chosen.startSec) / dur).clamp(0.0, 0.9999);
+      final idx = PlayerScreen.computeActiveKaraokeWordIndex(words, frac);
+      return (words: words, activeWordIdx: idx);
+    }
+    final words = batch.fullText
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    return (words: words, activeWordIdx: 0);
   }
 
   Widget _buildChapterProgressBar(BuildContext context, AudioPlayer player) {

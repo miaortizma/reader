@@ -13,6 +13,7 @@ import 'core/colab/runtime_manager.dart';
 import 'core/local_tts/kokoro_model_manager.dart';
 import 'core/local_tts/local_pdf_processor.dart';
 import 'core/pdf/native_pdf_page_renderer.dart';
+import 'core/pdf/pdf_word_layout.dart';
 import 'data/db/reader_database.dart';
 import 'data/models/book_models.dart';
 import 'services/audio_player_service.dart';
@@ -47,6 +48,7 @@ class ReaderAppState extends ChangeNotifier {
     ConversionService? conversionService,
     AudioPlayerService? playerService,
     PdfPageRenderer? pdfPageRenderer,
+    PdfWordLayoutExtractor? pdfWordLayoutExtractor,
   }) {
     this.db = db ?? ReaderDatabase();
     this.authService = authService ?? ColabAuthService();
@@ -70,6 +72,8 @@ class ReaderAppState extends ChangeNotifier {
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
     this.pdfPageRenderer = pdfPageRenderer ?? NativePdfPageRenderer();
+    this.pdfWordLayoutExtractor =
+        pdfWordLayoutExtractor ?? SyncfusionPdfWordLayoutExtractor();
 
     _progressSub = this.conversionService.progressStream.listen((progress) {
       activeProgress = progress;
@@ -86,6 +90,7 @@ class ReaderAppState extends ChangeNotifier {
   late final ConversionService conversionService;
   late final AudioPlayerService playerService;
   late final PdfPageRenderer pdfPageRenderer;
+  late final PdfWordLayoutExtractor pdfWordLayoutExtractor;
 
   StreamSubscription<ConversionProgress>? _progressSub;
 

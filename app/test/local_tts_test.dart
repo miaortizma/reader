@@ -3,6 +3,7 @@ import 'package:reader/core/local_tts/english_phonemizer.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
+import 'package:reader/core/pdf/pdf_word_layout.dart';
 import 'package:reader/core/system/device_resource_monitor.dart';
 import 'package:reader/data/models/book_models.dart';
 import 'package:reader/services/audio_player_service.dart';
@@ -270,6 +271,33 @@ void main() {
       expect(manifest.batches[0].pageNumber, 1);
       expect(manifest.batches[1].pageNumber, 2);
       expect(manifest.batches[2].pageNumber, 3);
+    });
+  });
+
+  group('PdfKaraokeAligner — Direct PDF Word Highlighting', () {
+    test('aligns spoken sentence and active word onto normalized PDF boxes including kerning splits', () {
+      const layout = PdfPageWordLayout(
+        pageIndex: 0,
+        pageWidth: 612,
+        pageHeight: 792,
+        words: [
+          PdfWordBox(text: 'Header', normLeft: 0.1, normTop: 0.05, normWidth: 0.1, normHeight: 0.02),
+          PdfWordBox(text: 'Y', normLeft: 0.1, normTop: 0.2, normWidth: 0.02, normHeight: 0.02),
+          PdfWordBox(text: 'ang', normLeft: 0.12, normTop: 0.2, normWidth: 0.05, normHeight: 0.02),
+          PdfWordBox(text: 'Dong', normLeft: 0.18, normTop: 0.2, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'looked', normLeft: 0.27, normTop: 0.2, normWidth: 0.1, normHeight: 0.02),
+          PdfWordBox(text: 'up.', normLeft: 0.38, normTop: 0.2, normWidth: 0.05, normHeight: 0.02),
+        ],
+      );
+
+      final match = PdfKaraokeAligner.align(
+        layout: layout,
+        spokenWords: const ['Yang', 'Dong', 'looked', 'up.'],
+        activeWordIndex: 2,
+      );
+
+      expect(match.sentenceBoxes.length, greaterThanOrEqualTo(4));
+      expect(match.activeWordBox?.text, 'looked');
     });
   });
 }
