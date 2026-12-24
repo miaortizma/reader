@@ -1,5 +1,26 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
+
+class VoicePromptQuality {
+  const VoicePromptQuality({
+    required this.durationSec,
+    required this.rms,
+    required this.peak,
+    required this.clippedRatio,
+    required this.isAcceptable,
+    this.issueMessage,
+    this.warningMessage,
+  });
+
+  final double durationSec;
+  final double rms;
+  final double peak;
+  final double clippedRatio;
+  final bool isAcceptable;
+  final String? issueMessage;
+  final String? warningMessage;
+}
 
 class DecodedWav {
   const DecodedWav({
@@ -155,5 +176,87 @@ class WavUtils {
     final bytes = await File(wavPath).readAsBytes();
     final decoded = decodePcm16Wav(bytes);
     return prepareReferenceAudio(decoded);
+  }
+
+  /// Evaluates raw (pre-normalization) speech duration, loudness (RMS), and
+  /// clipping so the guided recorder can guarantee a clean voice-cloning prompt.
+  static VoicePromptQuality analyzeVoicePrompt(
+    DecodedWav raw, {
+    double minSpeechSeconds = 5.0,
+  }) {
+    if (raw.samples.isEmpty || raw.sampleRate <= 0) {
+      return const VoicePromptQuality(
+        durationSec: 0,
+        rms: 0,
+        peak: 0,
+        clippedRatio: 0,
+        isAcceptable: false,
+        issueMessage: 'No se detectó audio en la grabación.',
+      );
+    }
+
+    // Measure trimmed speech window BEFORE peak normalization so we catch
+    // silent or whisper-quiet recordings accurately.
+    final samples = raw.samples;
+    var start = 0;
+    while (start < samples.length && samples[start].abs() < 0.012) {
+      start++;
+    }
+    var end = samples.length - 1;
+    while (end > start && samples[end].abs() < 0.012) {
+      end--;
+    }
+
+    final speechLen = end >= start ? (end - start + 1) : 0;
+    final speechDur = speechLen / raw.sampleRate;
+
+    var sumSq = 0.0;
+    var peak = 0.0;
+    var clipped = 0;
+    for (var i = start; i <= end && i < samples.length; i++) {
+      final a = samples[i].abs();
+      sumSq += a * a;
+      if (a > peak) peak = a;
+      if (a >= 0.98) clipped++;
+    }
+    final rms = speechLen > 0 ? math.sqrt(sumSq / speechLen) : 0.0;
+    final clippedRatio = speechLen > 0 ? clipped / speechLen : 0.0;
+
+    if (rms < 0.012 || peak < 0.04) {
+      return VoicePromptQuality(
+        durationSec: speechDur,
+        rms: rms,
+        peak: peak,
+        clippedRatio: clippedRatio,
+        isAcceptable: false,
+        issueMessage:
+            'El volumen es muy bajo o solo hay silencio. Acércate al micrófono y lee el texto con voz normal.',
+      );
+    }
+
+    if (speechDur < minSpeechSeconds) {
+      return VoicePromptQuality(
+        durationSec: speechDur,
+        rms: rms,
+        peak: peak,
+        clippedRatio: clippedRatio,
+        isAcceptable: false,
+        issueMessage:
+            'Grabación muy corta (${speechDur.toStringAsFixed(1)}s de voz). Lee el texto completo durante al menos ${minSpeechSeconds.round()} segundos para un clonado fiel.',
+      );
+    }
+
+    final warning = clippedRatio > 0.03
+        ? 'El audio se saturó ligeramente. Puedes guardarlo o alejarte unos centímetros y re-grabar.'
+        : null;
+
+    return VoicePromptQuality(
+      durationSec: speechDur,
+      rms: rms,
+      peak: peak,
+      clippedRatio: clippedRatio,
+      isAcceptable: true,
+      warningMessage: warning,
+    );
   }
 }

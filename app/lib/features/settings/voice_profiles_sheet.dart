@@ -1,15 +1,31 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
+import '../../core/local_tts/wav_utils.dart';
 import '../../data/models/book_models.dart';
 
-/// Private on-device Voice Cloning studio: create voice profiles, record 10s
-/// microphone samples or import `.wav` files in Spanish (`ES`) and/or English
-/// (`EN`), preview them locally, and delete at any time.
+/// Phonetically balanced ~10–12s scripts designed so Pocket TTS extracts a
+/// rich, stable speaker embedding (all vowels, fricatives, plosives, natural
+/// intonation + question prosody).
+const Map<String, String> kVoiceCloningScripts = {
+  'es':
+      'Hoy quiero escuchar mis libros con una voz cálida, clara y natural. '
+      'El viento suave cruza las montañas mientras el río brilla bajo el sol de la tarde. '
+      '¿No es increíble cómo cada historia cobra vida página tras página?',
+  'en':
+      'Today I want to hear my books read aloud in a warm, clear, and natural voice. '
+      'The autumn wind drifts through the quiet valley while bright stars gather above the ridge. '
+      'Isn\'t it amazing how every story comes alive page after page?',
+};
+
+/// Private on-device Voice Cloning studio: create voice profiles, record guided
+/// phonetically-balanced microphone samples or import `.wav` files in Spanish
+/// (`ES`) and/or English (`EN`), preview them locally, and delete at any time.
 class VoiceProfilesScreen extends StatefulWidget {
   const VoiceProfilesScreen({super.key, required this.appState});
 
@@ -20,19 +36,8 @@ class VoiceProfilesScreen extends StatefulWidget {
 }
 
 class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
-  static const _samplePrompts = {
-    'es':
-        'Lee en voz natural: "La lectura transforma nuestras ideas en mundos posibles. Cada página abre una ventana nueva hacia el conocimiento y la imaginación."',
-    'en':
-        'Read naturally: "Reading turns quiet moments into new worlds of thought. Every chapter carries a rhythm that brings stories and ideas to life."',
-  };
-
   final AudioPlayer _previewPlayer = AudioPlayer();
 
-  String? _recordingProfileId;
-  String? _recordingLanguage;
-  int _recordingSeconds = 0;
-  Timer? _recordingTimer;
   bool _busy = false;
   String? _playingSampleId;
   StreamSubscription<PlayerState>? _playerSub;
@@ -49,13 +54,10 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
 
   @override
   void dispose() {
-    _recordingTimer?.cancel();
     unawaited(_playerSub?.cancel());
     unawaited(_previewPlayer.dispose());
     super.dispose();
   }
-
-  bool get _isRecording => _recordingProfileId != null;
 
   Future<void> _showCreateProfileDialog() async {
     final controller = TextEditingController(
@@ -101,94 +103,39 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
     }
   }
 
-  Future<void> _startRecording(String profileId, String language) async {
-    if (_busy || _isRecording) return;
-    setState(() => _busy = true);
-    try {
-      await _previewPlayer.stop();
-      final tempPath = await widget.appState.buildTempRecordingPath(
-        profileId,
-        language,
-      );
-      await widget.appState.voiceRecorder.startRecording(tempPath);
-      if (!mounted) return;
-      setState(() {
-        _recordingProfileId = profileId;
-        _recordingLanguage = language;
-        _recordingSeconds = 0;
-        _playingSampleId = null;
-      });
-      _recordingTimer?.cancel();
-      _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-        if (!mounted) {
-          timer.cancel();
-          return;
-        }
-        setState(() => _recordingSeconds++);
-        if (_recordingSeconds >= 15) {
-          unawaited(_stopAndSaveRecording());
-        }
-      });
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(
-            SnackBar(content: Text('No se pudo iniciar grabación: $e')),
-          );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _openGuidedRecorder(String profileId, String language) async {
+    if (_busy) return;
+    await _previewPlayer.stop();
+    if (!mounted) return;
+    setState(() => _playingSampleId = null);
 
-  Future<void> _stopAndSaveRecording() async {
-    if (!_isRecording || _busy) return;
-    final profileId = _recordingProfileId!;
-    final language = _recordingLanguage!;
-    _recordingTimer?.cancel();
-    _recordingTimer = null;
-
-    setState(() {
-      _busy = true;
-      _recordingProfileId = null;
-      _recordingLanguage = null;
-    });
-
-    try {
-      final clip = await widget.appState.voiceRecorder.stopRecording();
-      if (clip == null) {
-        throw const FormatException('No se capturó audio.');
-      }
-      final saved = await widget.appState.saveVoiceSample(
+    final saved = await showModalBottomSheet<VoiceSampleRecord>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      builder: (ctx) => _GuidedVoiceRecorderSheet(
+        appState: widget.appState,
         profileId: profileId,
         language: language,
-        sourceWavPath: clip.path,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(
-            SnackBar(
-              content: Text(
-                'Muestra ${language.toUpperCase()} guardada (${saved.durationSec.toStringAsFixed(1)}s).',
-              ),
+      ),
+    );
+
+    if (saved != null && mounted) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Muestra ${language.toUpperCase()} guardada (${saved.durationSec.toStringAsFixed(1)}s de voz limpia).',
             ),
-          );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..clearSnackBars()
-          ..showSnackBar(SnackBar(content: Text('Error al guardar voz: $e')));
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
+          ),
+        );
     }
   }
 
   Future<void> _importWavSample(String profileId, String language) async {
-    if (_busy || _isRecording) return;
+    if (_busy) return;
     final files = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: const ['wav'],
@@ -286,13 +233,11 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
           appBar: AppBar(
             title: const Text('Mi Voz (Clonación Offline)'),
           ),
-          floatingActionButton: _isRecording
-              ? null
-              : FloatingActionButton.extended(
-                  onPressed: _busy ? null : _showCreateProfileDialog,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Nuevo perfil'),
-                ),
+          floatingActionButton: FloatingActionButton.extended(
+            onPressed: _busy ? null : _showCreateProfileDialog,
+            icon: const Icon(Icons.add),
+            label: const Text('Nuevo perfil'),
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
             children: [
@@ -315,54 +260,6 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
                   ),
                 ),
               ),
-              if (_isRecording) ...[
-                const SizedBox(height: 12),
-                Card(
-                  color: colorScheme.errorContainer,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.mic, color: colorScheme.error),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Grabando ${_recordingLanguage?.toUpperCase() ?? ''} • 00:${_recordingSeconds.toString().padLeft(2, '0')} / 00:15',
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(
-                                      color: colorScheme.onErrorContainer,
-                                    ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          _samplePrompts[_recordingLanguage] ?? '',
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(
-                                color: colorScheme.onErrorContainer,
-                                fontStyle: FontStyle.italic,
-                              ),
-                        ),
-                        const SizedBox(height: 12),
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: colorScheme.error,
-                            foregroundColor: colorScheme.onError,
-                          ),
-                          onPressed: _stopAndSaveRecording,
-                          icon: const Icon(Icons.stop),
-                          label: const Text('Detener y guardar muestra'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
               const SizedBox(height: 12),
               if (profiles.isEmpty)
                 Card(
@@ -383,7 +280,7 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Graba 8–12 segundos hablando en Español o Inglés (o importa un archivo WAV) para escuchar cualquier PDF con tu propia voz.',
+                          'Te guiaremos con un texto fonéticamente balanceado de ~10 segundos en Español o Inglés para lograr un clonado claro y fiel.',
                           style: Theme.of(context).textTheme.bodySmall,
                           textAlign: TextAlign.center,
                         ),
@@ -401,9 +298,9 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
                 for (final profile in profiles) ...[
                   _VoiceProfileCard(
                     profile: profile,
-                    busy: _busy || _isRecording,
+                    busy: _busy,
                     playingSampleId: _playingSampleId,
-                    onRecord: (lang) => _startRecording(profile.id, lang),
+                    onRecord: (lang) => _openGuidedRecorder(profile.id, lang),
                     onImportWav: (lang) => _importWavSample(profile.id, lang),
                     onPreview: _togglePreview,
                     onDeleteSample: (s) => widget.appState.deleteVoiceSample(s),
@@ -415,6 +312,419 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Guided teleprompter modal shown BEFORE, DURING, and AFTER recording so the
+/// user reads a phonetically balanced script and gets instant quality feedback
+/// (duration, loudness, clipping) + audio preview before saving.
+class _GuidedVoiceRecorderSheet extends StatefulWidget {
+  const _GuidedVoiceRecorderSheet({
+    required this.appState,
+    required this.profileId,
+    required this.language,
+  });
+
+  final ReaderAppState appState;
+  final String profileId;
+  final String language;
+
+  @override
+  State<_GuidedVoiceRecorderSheet> createState() =>
+      _GuidedVoiceRecorderSheetState();
+}
+
+class _GuidedVoiceRecorderSheetState extends State<_GuidedVoiceRecorderSheet> {
+  final AudioPlayer _previewPlayer = AudioPlayer();
+  Timer? _timer;
+  bool _isRecording = false;
+  bool _busy = false;
+  bool _isPlayingPreview = false;
+  int _elapsedSec = 0;
+  String? _capturedWavPath;
+  VoicePromptQuality? _quality;
+  String? _errorText;
+  StreamSubscription<PlayerState>? _playerSub;
+
+  String get _script =>
+      kVoiceCloningScripts[widget.language] ?? kVoiceCloningScripts['es']!;
+
+  @override
+  void initState() {
+    super.initState();
+    _playerSub = _previewPlayer.playerStateStream.listen((state) {
+      if (state.processingState == ProcessingState.completed && mounted) {
+        setState(() => _isPlayingPreview = false);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    unawaited(_playerSub?.cancel());
+    unawaited(_previewPlayer.dispose());
+    super.dispose();
+  }
+
+  Future<void> _startRecording() async {
+    if (_busy || _isRecording) return;
+    setState(() {
+      _busy = true;
+      _errorText = null;
+      _quality = null;
+    });
+    try {
+      await _previewPlayer.stop();
+      if (_capturedWavPath != null) {
+        try {
+          final old = File(_capturedWavPath!);
+          if (await old.exists()) await old.delete();
+        } catch (_) {}
+        _capturedWavPath = null;
+      }
+
+      final tempPath = await widget.appState.buildTempRecordingPath(
+        widget.profileId,
+        widget.language,
+      );
+      await widget.appState.voiceRecorder.startRecording(tempPath);
+      if (!mounted) return;
+      setState(() {
+        _isRecording = true;
+        _isPlayingPreview = false;
+        _elapsedSec = 0;
+      });
+      _timer?.cancel();
+      _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+        if (!mounted) {
+          t.cancel();
+          return;
+        }
+        setState(() => _elapsedSec++);
+        if (_elapsedSec >= 18) {
+          unawaited(_stopAndValidate());
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = 'No se pudo acceder al micrófono: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _stopAndValidate() async {
+    if (!_isRecording || _busy) return;
+    _timer?.cancel();
+    _timer = null;
+    setState(() {
+      _isRecording = false;
+      _busy = true;
+    });
+    try {
+      final clip = await widget.appState.voiceRecorder.stopRecording();
+      if (clip == null) {
+        setState(() => _errorText = 'No se capturó audio. Inténtalo de nuevo.');
+        return;
+      }
+      final bytes = await File(clip.path).readAsBytes();
+      final decoded = WavUtils.decodePcm16Wav(bytes);
+      final quality = WavUtils.analyzeVoicePrompt(decoded);
+      if (!mounted) return;
+      setState(() {
+        _capturedWavPath = clip.path;
+        _quality = quality;
+        _errorText = quality.isAcceptable ? null : quality.issueMessage;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorText = 'Error analizando la grabación: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _togglePreview() async {
+    final path = _capturedWavPath;
+    if (path == null) return;
+    try {
+      if (_isPlayingPreview) {
+        await _previewPlayer.stop();
+        if (mounted) setState(() => _isPlayingPreview = false);
+        return;
+      }
+      await _previewPlayer.setFilePath(path);
+      if (mounted) setState(() => _isPlayingPreview = true);
+      await _previewPlayer.play();
+    } catch (_) {
+      if (mounted) setState(() => _isPlayingPreview = false);
+    }
+  }
+
+  Future<void> _saveSample() async {
+    final path = _capturedWavPath;
+    if (path == null || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await _previewPlayer.stop();
+      final saved = await widget.appState.saveVoiceSample(
+        profileId: widget.profileId,
+        language: widget.language,
+        sourceWavPath: path,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(saved);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _errorText = 'Error guardando la muestra: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _cancelAndClose() async {
+    if (_isRecording) {
+      _timer?.cancel();
+      try {
+        await widget.appState.voiceRecorder.stopRecording();
+      } catch (_) {}
+    }
+    await _previewPlayer.stop();
+    if (_capturedWavPath != null) {
+      try {
+        final f = File(_capturedWavPath!);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final langLabel = widget.language == 'en' ? 'English (EN)' : 'Español (ES)';
+    final progress = (_elapsedSec / 12.0).clamp(0.0, 1.0);
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.mic_outlined, color: colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Grabar muestra guiada · $langLabel',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Cerrar',
+                    onPressed: _busy ? null : _cancelAndClose,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Consejos: lugar silencioso · micrófono a ~15 cm · lee de corrido con tu tono natural (6–15s).',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                key: const ValueKey('voice_script_card'),
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: _isRecording
+                      ? colorScheme.primaryContainer.withValues(alpha: 0.45)
+                      : colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: _isRecording
+                        ? colorScheme.primary
+                        : colorScheme.outlineVariant,
+                    width: _isRecording ? 1.8 : 1,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _isRecording
+                          ? 'LEE ESTE TEXTO EN VOZ ALTA AHORA:'
+                          : 'TEXTO GUÍA PARA LEER (10–12s):',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _script,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        fontSize: 17,
+                        height: 1.55,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_isRecording) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(
+                  value: progress,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _elapsedSec < 6
+                      ? 'Grabando 00:${_elapsedSec.toString().padLeft(2, '0')} — sigue leyendo hasta completar el texto...'
+                      : 'Grabando 00:${_elapsedSec.toString().padLeft(2, '0')} — duración ideal alcanzada ✓',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: _elapsedSec >= 6
+                        ? colorScheme.primary
+                        : colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              if (_errorText != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: colorScheme.error),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _errorText!,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: colorScheme.onErrorContainer),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (_quality != null && _quality!.isAcceptable) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primaryContainer.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.check_circle,
+                            color: colorScheme.primary,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '¡Calidad óptima! ${_quality!.durationSec.toStringAsFixed(1)}s de voz limpia detectada.',
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_quality!.warningMessage != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          _quality!.warningMessage!,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              if (_isRecording)
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: colorScheme.error,
+                    foregroundColor: colorScheme.onError,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: _stopAndValidate,
+                  icon: const Icon(Icons.stop),
+                  label: const Text('Detener y verificar calidad'),
+                )
+              else if (_quality != null && _quality!.isAcceptable)
+                Row(
+                  children: [
+                    IconButton.outlined(
+                      tooltip: _isPlayingPreview ? 'Detener' : 'Escuchar',
+                      onPressed: _busy ? null : _togglePreview,
+                      icon: Icon(
+                        _isPlayingPreview ? Icons.stop : Icons.play_arrow,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _startRecording,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Re-grabar'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _saveSample,
+                        icon: const Icon(Icons.check),
+                        label: const Text('Guardar voz'),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  onPressed: _busy ? null : _startRecording,
+                  icon: const Icon(Icons.mic),
+                  label: Text(
+                    _quality != null
+                        ? 'Intentar de nuevo'
+                        : 'Empezar a grabar',
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -566,7 +876,7 @@ class _LanguageSampleRow extends StatelessWidget {
             FilledButton.tonalIcon(
               onPressed: busy ? null : onRecord,
               icon: const Icon(Icons.mic_none, size: 18),
-              label: Text(sample != null ? 'Re-grabar' : 'Grabar (10s)'),
+              label: Text(sample != null ? 'Re-grabar' : 'Grabar guiado'),
             ),
             OutlinedButton.icon(
               onPressed: busy ? null : onImportWav,

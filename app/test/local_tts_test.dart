@@ -363,6 +363,36 @@ void main() {
       );
       expect(esOnly.resolveSampleForLanguage('en')?.id, 'p1_es');
     });
+
+    test('analyzeVoicePrompt rejects silent or too-short clips and accepts clean 6s+ speech', () {
+      const sr = 24000;
+      // Silent clip -> rejected
+      final silent = WavUtils.analyzeVoicePrompt(
+        DecodedWav(samples: Float32List(sr * 8), sampleRate: sr),
+      );
+      expect(silent.isAcceptable, isFalse);
+
+      // Too short (2s) -> rejected
+      final shortSamples = Float32List(sr * 2);
+      for (var i = 0; i < shortSamples.length; i++) {
+        shortSamples[i] = i.isEven ? 0.3 : -0.3;
+      }
+      final tooShort = WavUtils.analyzeVoicePrompt(
+        DecodedWav(samples: shortSamples, sampleRate: sr),
+      );
+      expect(tooShort.isAcceptable, isFalse);
+
+      // Clean 6.5s clip -> accepted with no warning
+      final cleanSamples = Float32List((sr * 6.5).round());
+      for (var i = 0; i < cleanSamples.length; i++) {
+        cleanSamples[i] = i.isEven ? 0.35 : -0.35;
+      }
+      final good = WavUtils.analyzeVoicePrompt(
+        DecodedWav(samples: cleanSamples, sampleRate: sr),
+      );
+      expect(good.isAcceptable, isTrue);
+      expect(good.warningMessage, isNull);
+    });
   });
 
   group('AudioPlayerService.computeSkipTarget (Cross-Batch ±10s)', () {
