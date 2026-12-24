@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 8;
+  static const _dbVersion = 9;
 
   Database? _db;
 
@@ -57,6 +57,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         if (oldVersion < 8) {
           await _ensureVoiceTables(db);
         }
+        if (oldVersion < 9) {
+          await _ensureBatchPageColumn(db);
+        }
       },
     );
     return _db!;
@@ -98,6 +101,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
         preview_text TEXT NOT NULL DEFAULT '',
         chunk_timings_json TEXT NOT NULL DEFAULT '',
         page_number INTEGER NOT NULL DEFAULT 0,
+        slicing_version TEXT NOT NULL DEFAULT 'v1-legacy',
         PRIMARY KEY (book_id, batch_index),
         FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       )
@@ -195,6 +199,11 @@ class ReaderDatabase implements OwnedRuntimeStore {
     if (!names.contains('page_number')) {
       await db.execute(
         'ALTER TABLE audio_batches ADD COLUMN page_number INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (!names.contains('slicing_version')) {
+      await db.execute(
+        "ALTER TABLE audio_batches ADD COLUMN slicing_version TEXT NOT NULL DEFAULT 'v1-legacy'",
       );
     }
     _checkedBatchPageColumn = true;

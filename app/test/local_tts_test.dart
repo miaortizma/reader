@@ -421,4 +421,143 @@ void main() {
       expect(mid.position.inMilliseconds, 1500);
     });
   });
+
+  group('LocalPdfProcessor — v2 Slicing Invariants & Surgical Chapter Splice', () {
+    test('never splits abbreviations, initials, decimals, or short quoted dialogue', () {
+      const sample =
+          'Dr. Smith and J. R. R. Tolkien checked Fig. 2 at 3.14 p.m. '
+          'She shouted, "Wait! Stop!" and ran toward Sr. García. '
+          'Next sentence begins cleanly.';
+      final sentences = LocalPdfProcessor.splitIntoSentences(sample);
+      expect(sentences.length, 3);
+      expect(sentences[0], contains('Dr. Smith'));
+      expect(sentences[0], contains('J. R. R. Tolkien'));
+      expect(sentences[0], contains('3.14'));
+      expect(sentences[1], 'She shouted, "Wait! Stop!" and ran toward Sr. García.');
+      expect(sentences[2], 'Next sentence begins cleanly.');
+    });
+
+    test('heals fake mid-sentence paragraph breaks and bridges PDF page breaks', () {
+      const brokenPara =
+          'When she opened the heavy wooden door\n\n'
+          'the entire hall was completely silent.\n\n'
+          'Then a bell rang.';
+      final cleaned = LocalPdfProcessor.cleanTextForTts(brokenPara);
+      expect(cleaned.split('\n\n').length, 2);
+      expect(
+        cleaned.split('\n\n').first,
+        'When she opened the heavy wooden door the entire hall was completely silent.',
+      );
+
+      final bridged = LocalPdfProcessor.mergePageBreakSentences(const [
+        (pageNumber: 4, text: 'The expedition crossed the river while'),
+        (
+          pageNumber: 5,
+          text: 'the stars vanished behind the ridge. Dawn broke over the valley.',
+        ),
+      ]);
+      expect(bridged.length, 2);
+      expect(bridged[0].pageNumber, 4);
+      expect(
+        bridged[0].text,
+        'The expedition crossed the river while the stars vanished behind the ridge.',
+      );
+      expect(bridged[1].pageNumber, 5);
+      expect(bridged[1].text, 'Dawn broke over the valley.');
+    });
+
+    test('never chops words mid-token when splitting very long sentences', () {
+      final longSentence = List.generate(35, (i) => 'word$i').join(' ');
+      final chunks = LocalPdfProcessor.splitIntoTtsChunks(
+        longSentence,
+        maxChars: 80,
+      );
+      expect(chunks.length, greaterThan(1));
+      // Rejoining all chunks must match the exact original word sequence.
+      expect(chunks.join(' '), longSentence);
+    });
+
+    test('spliceChapterBatches replaces ONLY target chapter and preserves other chapters untouched', () {
+      final existing = [
+        const AudioBatchRecord(
+          bookId: 'b1',
+          batchIndex: 0,
+          chapterIndex: 0,
+          chapterTitle: 'Cap 1',
+          localAudioPath: '/tmp/c0_b0.wav',
+          durationSec: 5.0,
+          status: 'done',
+          previewText: 'Cap 1 old',
+          slicingVersion: 'v1-legacy',
+        ),
+        const AudioBatchRecord(
+          bookId: 'b1',
+          batchIndex: 1,
+          chapterIndex: 1,
+          chapterTitle: 'Cap 2',
+          localAudioPath: '/tmp/c1_b1.wav',
+          durationSec: 4.0,
+          status: 'done',
+          previewText: 'Cap 2 old broken',
+          slicingVersion: 'v1-legacy',
+        ),
+        const AudioBatchRecord(
+          bookId: 'b1',
+          batchIndex: 2,
+          chapterIndex: 2,
+          chapterTitle: 'Cap 3',
+          localAudioPath: '/tmp/c2_b2.wav',
+          durationSec: 6.0,
+          status: 'done',
+          previewText: 'Cap 3 kept',
+          slicingVersion: 'v1-legacy',
+        ),
+      ];
+      const toc = [
+        TocEntry(title: 'Cap 1', level: 0, pageNumber: 1, startBatchIndex: 0, endBatchIndex: 0, source: 'headings'),
+        TocEntry(title: 'Cap 2', level: 0, pageNumber: 2, startBatchIndex: 1, endBatchIndex: 1, source: 'headings'),
+        TocEntry(title: 'Cap 3', level: 0, pageNumber: 3, startBatchIndex: 2, endBatchIndex: 2, source: 'headings'),
+      ];
+      final replacementCap2 = [
+        const LocalBatch(
+          batchIndex: 0,
+          chapterIndex: 1,
+          chapterTitle: 'Cap 2',
+          pageNumber: 2,
+          chunks: [LocalTextChunk(chunkIndex: 0, chapterIndex: 1, text: 'Cap 2 new A.', pageNumber: 2)],
+        ),
+        const LocalBatch(
+          batchIndex: 1,
+          chapterIndex: 1,
+          chapterTitle: 'Cap 2',
+          pageNumber: 2,
+          chunks: [LocalTextChunk(chunkIndex: 1, chapterIndex: 1, text: 'Cap 2 new B.', pageNumber: 2)],
+        ),
+      ];
+
+      final res = LocalPdfProcessor.spliceChapterBatches(
+        bookId: 'b1',
+        existingBatches: existing,
+        existingToc: toc,
+        chapterIndex: 1,
+        replacementChapterBatches: replacementCap2,
+      );
+
+      expect(res.batches.length, 4);
+      // Cap 1 and Cap 3 remain done with their original audio untouched!
+      expect(res.batches[0].isDone, isTrue);
+      expect(res.batches[0].localAudioPath, '/tmp/c0_b0.wav');
+      expect(res.batches[3].isDone, isTrue);
+      expect(res.batches[3].localAudioPath, '/tmp/c2_b2.wav');
+      expect(res.batches[3].batchIndex, 3);
+      // Cap 2 is newly pending with latest slicingVersion
+      expect(res.batches[1].isDone, isFalse);
+      expect(res.batches[1].slicingVersion, LocalPdfProcessor.slicingVersion);
+      expect(res.batches[2].slicingVersion, LocalPdfProcessor.slicingVersion);
+      expect(res.staleAudioPaths, ['/tmp/c1_b1.wav']);
+      expect(res.tocEntries[1].startBatchIndex, 1);
+      expect(res.tocEntries[1].endBatchIndex, 2);
+      expect(res.tocEntries[2].startBatchIndex, 3);
+    });
+  });
 }

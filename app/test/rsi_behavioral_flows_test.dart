@@ -1582,5 +1582,97 @@ void main() {
         expect(find.textContaining('PDF Pág. 2/5 · Lote 6'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'Flow 14: detects legacy slicing_version in SQLite DB v9 and surfaces single-chapter upgrade banner',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 24);
+
+          final book = BookRecord(
+            id: 'book-legacy-slicing',
+            title: 'Legacy Slicing Book',
+            pdfLocalPath: '/tmp/legacy_slice.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 2,
+            completedBatches: 2,
+            lastBatchIndex: 0,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 1,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            const AudioBatchRecord(
+              bookId: 'book-legacy-slicing',
+              batchIndex: 0,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              localAudioPath: '/tmp/ls_0.wav',
+              durationSec: 4.0,
+              status: 'done',
+              previewText: 'Legacy sliced sentence one.',
+              slicingVersion: 'v1-legacy',
+            ),
+            const AudioBatchRecord(
+              bookId: 'book-legacy-slicing',
+              batchIndex: 1,
+              chapterIndex: 0,
+              chapterTitle: 'Chapter 1',
+              localAudioPath: '/tmp/ls_1.wav',
+              durationSec: 4.0,
+              status: 'done',
+              previewText: 'Legacy sliced sentence two.',
+              slicingVersion: 'v1-legacy',
+            ),
+          ]);
+
+          final persisted = await db.listBatchesForBook(book.id);
+          expect(persisted.first.slicingVersion, 'v1-legacy');
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          expect(
+            find.byKey(const ValueKey('legacy_slicing_banner')),
+            findsOneWidget,
+          );
+          expect(find.text('Actualizar capítulo'), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
   });
 }

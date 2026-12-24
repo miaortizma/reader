@@ -446,13 +446,60 @@ tts_runner.synthesize_batch(
         );
       }
 
-      _emit(currentBook, 'Extrayendo texto del PDF localmente...');
-      final manifest = await LocalPdfProcessor.preparePdfFile(
-        File(currentBook.pdfLocalPath),
-        languageOverride: currentBook.language,
-      );
+      final existingBatches = await _db.listBatchesForBook(currentBook.id);
+      final hasPopulatedPending =
+          existingBatches.isNotEmpty &&
+          existingBatches.any((b) => b.isDone) &&
+          existingBatches.any((b) => !b.isDone && b.fullText.trim().isNotEmpty);
 
-      final detectedLang = manifest.language;
+      final List<AudioBatchRecord> mergedBatches;
+      final List<TocEntry> tocEntries;
+      final String detectedLang;
+
+      if (hasPopulatedPending) {
+        // Surgical mode (e.g. after single-chapter slicing upgrade): synthesize
+        // directly from the persisted batch plan so untouched chapters keep
+        // their exact audio files and indices.
+        mergedBatches = existingBatches;
+        tocEntries = currentBook.tocEntries;
+        detectedLang =
+            (currentBook.language.isNotEmpty && currentBook.language != 'auto')
+                ? currentBook.language
+                : LocalPdfProcessor.detectLanguageSimple(
+                    existingBatches.take(8).map((b) => b.fullText).join(' '),
+                  );
+      } else {
+        _emit(currentBook, 'Extrayendo texto del PDF localmente...');
+        final manifest = await LocalPdfProcessor.preparePdfFile(
+          File(currentBook.pdfLocalPath),
+          languageOverride: currentBook.language,
+        );
+        detectedLang = manifest.language;
+        tocEntries = manifest.tocEntries;
+        final existingByIndex = {
+          for (final b in existingBatches) b.batchIndex: b,
+        };
+        mergedBatches = manifest.batches.map((b) {
+          final prev = existingByIndex[b.batchIndex];
+          if (prev != null &&
+              prev.isDone &&
+              File(prev.localAudioPath!).existsSync()) {
+            return prev;
+          }
+          return AudioBatchRecord(
+            bookId: currentBook.id,
+            batchIndex: b.batchIndex,
+            chapterIndex: b.chapterIndex,
+            chapterTitle: b.chapterTitle,
+            previewText: b.chunks.map((c) => c.text).join(' '),
+            status: 'pending',
+            pageNumber: b.pageNumber,
+            slicingVersion: LocalPdfProcessor.slicingVersion,
+          );
+        }).toList();
+        await _db.upsertBatches(mergedBatches);
+      }
+
       late final String resolvedVoice;
 
       if (isPocket) {
@@ -473,30 +520,6 @@ tts_runner.synthesize_batch(
             : engineOption.defaultVoiceFor(detectedLang);
       }
 
-      final existingBatches = await _db.listBatchesForBook(currentBook.id);
-      final existingByIndex = {
-        for (final b in existingBatches) b.batchIndex: b,
-      };
-
-      final mergedBatches = manifest.batches.map((b) {
-        final prev = existingByIndex[b.batchIndex];
-        if (prev != null &&
-            prev.isDone &&
-            File(prev.localAudioPath!).existsSync()) {
-          return prev;
-        }
-        return AudioBatchRecord(
-          bookId: currentBook.id,
-          batchIndex: b.batchIndex,
-          chapterIndex: b.chapterIndex,
-          chapterTitle: b.chapterTitle,
-          previewText: b.previewText,
-          status: 'pending',
-          pageNumber: b.pageNumber,
-        );
-      }).toList();
-      await _db.upsertBatches(mergedBatches);
-
       var completedCount = mergedBatches.where((b) => b.isDone).length;
       currentBook = currentBook.copyWith(
         language: detectedLang,
@@ -504,7 +527,7 @@ tts_runner.synthesize_batch(
         status: BookStatus.converting,
         totalBatches: mergedBatches.length,
         completedBatches: completedCount,
-        tocEntries: manifest.tocEntries,
+        tocEntries: tocEntries,
       );
       await _db.updateBookMetadataPreservingCheckpoint(currentBook);
 
@@ -519,7 +542,7 @@ tts_runner.synthesize_batch(
           if (b.isDone) b.batchIndex,
       };
       final queue = _orderFromBatchIndex(
-        List<int>.generate(manifest.batches.length, (i) => i),
+        List<int>.generate(mergedBatches.length, (i) => i),
         startFromBatchIndex,
       ).where((idx) => !doneIndices.contains(idx)).toList();
 
@@ -528,7 +551,7 @@ tts_runner.synthesize_batch(
           final jumpTo = _priorityBatchIndex!;
           _priorityBatchIndex = null;
           final reordered = _orderFromBatchIndex(
-            List<int>.generate(manifest.batches.length, (i) => i),
+            List<int>.generate(mergedBatches.length, (i) => i),
             jumpTo,
           ).where((idx) => !doneIndices.contains(idx)).toList();
           queue
@@ -539,7 +562,7 @@ tts_runner.synthesize_batch(
 
         final i = queue.removeAt(0);
         if (doneIndices.contains(i)) continue;
-        final localBatch = manifest.batches[i];
+        final targetBatch = mergedBatches[i];
 
         if (_cancelRequested) {
           currentBook = currentBook.copyWith(status: BookStatus.paused);
@@ -550,23 +573,29 @@ tts_runner.synthesize_batch(
 
         _emit(
           currentBook,
-          'Sintetizando: ${localBatch.chapterTitle} (${localBatch.batchIndex + 1}/${manifest.batches.length})...',
+          'Sintetizando: ${targetBatch.chapterTitle} (${targetBatch.batchIndex + 1}/${mergedBatches.length})...',
         );
 
         final fileName =
-            'batch_${localBatch.batchIndex.toString().padLeft(4, '0')}.wav';
+            'batch_${targetBatch.batchIndex.toString().padLeft(4, '0')}.wav';
         final outWavPath = p.join(localAudioDir.path, fileName);
+        final chunkTexts = [
+          if (targetBatch.fullText.trim().isNotEmpty)
+            targetBatch.fullText.trim()
+          else
+            targetBatch.chapterTitle,
+        ];
 
         final result = isPocket
             ? await _localPocketService.synthesizeBatch(
                 modelPaths: pocketPaths!,
-                chunkTexts: localBatch.chunks.map((c) => c.text).toList(),
+                chunkTexts: chunkTexts,
                 referenceWavPath: voiceSample!.wavPath,
                 outputWavPath: outWavPath,
               )
             : await _localKokoroService.synthesizeBatch(
                 modelPaths: kokoroPaths!,
-                chunkTexts: localBatch.chunks.map((c) => c.text).toList(),
+                chunkTexts: chunkTexts,
                 language: detectedLang,
                 voice: resolvedVoice,
                 outputWavPath: outWavPath,
@@ -578,13 +607,13 @@ tts_runner.synthesize_batch(
 
         await _db.markBatchCompleted(
           bookId: currentBook.id,
-          batchIndex: localBatch.batchIndex,
+          batchIndex: targetBatch.batchIndex,
           localAudioPath: result.outputPath,
           durationSec: result.durationSec,
           chunkTimings: timings,
         );
 
-        doneIndices.add(localBatch.batchIndex);
+        doneIndices.add(targetBatch.batchIndex);
         completedCount = doneIndices.length;
         currentBook = currentBook.copyWith(
           completedBatches: completedCount,
@@ -595,7 +624,7 @@ tts_runner.synthesize_batch(
         await _db.updateBookMetadataPreservingCheckpoint(currentBook);
         _emit(
           currentBook,
-          'Fragmento ${localBatch.batchIndex + 1}/${mergedBatches.length} listo.',
+          'Fragmento ${targetBatch.batchIndex + 1}/${mergedBatches.length} listo.',
         );
       }
 

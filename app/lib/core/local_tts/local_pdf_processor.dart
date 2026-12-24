@@ -92,9 +92,22 @@ class ScannedPdfException implements Exception {
 /// Pure-Dart on-device PDF text extraction, structure/TOC parsing, cleaning,
 /// language detection, and sentence-aligned batch chunking for offline TTS.
 class LocalPdfProcessor {
-  static final _sentenceSplitRe = RegExp(
-    r'(?<=[.!?…])\s+(?=[A-ZÁÉÍÓÚÜÑ0-9"«¿¡(])',
-  );
+  /// Version signature of the sentence-slicing & text-cleaning pipeline.
+  /// Persisted per batch in SQLite (`audio_batches.slicing_version`) so the app
+  /// can detect chapters sliced by an older algorithm and surgically reprocess
+  /// only that chapter without touching the rest of the book.
+  static const String slicingVersion = 'v2-abbrev-quotes-pagebridge';
+
+  static const Set<String> _nonTerminalAbbreviations = {
+    'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'sra', 'srta', 'st', 'jr',
+    'vs', 'fig', 'figs', 'no', 'nos', 'vol', 'vols', 'cap', 'ch', 'sec',
+    'art', 'p', 'pp', 'ed', 'eds', 'inc', 'ltd', 'co', 'corp', 'etc',
+    'eg', 'ie', 'al', 'ca', 'approx', 'dept', 'est', 'jan', 'feb', 'mar',
+    'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+    'ene', 'abr', 'ago', 'dic', 'tel', 'av', 'núm', 'num', 'pág', 'págs',
+    'phd', 'u.s', 'u.k', 'e.g', 'i.e',
+  };
+
   static final _hyphenBreakRe = RegExp(
     r'([A-Za-zÁÉÍÓÚáéíóúÜüÑñ])-\s*\n\s*([A-Za-zÁÉÍÓÚáéíóúÜüÑñ])',
   );
@@ -510,8 +523,9 @@ class LocalPdfProcessor {
 
     for (var chapIdx = 0; chapIdx < chapters.length; chapIdx++) {
       final chap = chapters[chapIdx];
+      final bridgedSegments = mergePageBreakSentences(chap.pageSegments);
       final chapChunks = <LocalTextChunk>[];
-      for (final seg in chap.pageSegments) {
+      for (final seg in bridgedSegments) {
         final chunkTexts = splitIntoTtsChunks(
           seg.text,
           maxChars: maxChunkChars,
@@ -627,14 +641,34 @@ class LocalPdfProcessor {
     );
     cleaned = cleaned.replaceAll(RegExp(r'\n{2,}'), '\n\n');
 
-    final paragraphs = <String>[];
+    final rawParagraphs = <String>[];
     for (final para in cleaned.split('\n\n')) {
       var joined = para.replaceAll(RegExp(r'\s*\n\s*'), ' ').trim();
       if (joined.isEmpty) continue;
       joined = joined.replaceAll(_urlRe, '');
       joined = joined.replaceAll(_citationRe, '');
       joined = joined.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
-      if (joined.isNotEmpty) paragraphs.add(joined);
+      if (joined.isNotEmpty) rawParagraphs.add(joined);
+    }
+
+    // Invariant: merge false paragraph breaks where a PDF column/blank-line split
+    // occurred mid-sentence (no terminal punctuation + lowercase continuation).
+    final paragraphs = <String>[];
+    for (final para in rawParagraphs) {
+      if (paragraphs.isNotEmpty) {
+        final prev = paragraphs.last;
+        final prevEndsTerminally = RegExp(
+          r'[.!?…:]["”’»)\]]*$',
+        ).hasMatch(prev);
+        final startsContinuation = RegExp(
+          r'^[a-záéíóúüñ,;)\]]',
+        ).hasMatch(para);
+        if (!prevEndsTerminally && startsContinuation) {
+          paragraphs[paragraphs.length - 1] = '$prev $para';
+          continue;
+        }
+      }
+      paragraphs.add(para);
     }
     return paragraphs.join('\n\n');
   }
@@ -718,6 +752,208 @@ class LocalPdfProcessor {
     return healed;
   }
 
+  /// Bridges sentences that were split mid-thought across consecutive PDF page
+  /// breaks inside a chapter. The trailing incomplete clause from page N is
+  /// completed with the opening clause of page N+1 (keeping `pageNumber`
+  /// anchored to page N where the sentence started).
+  static List<({int pageNumber, String text})> mergePageBreakSentences(
+    List<({int pageNumber, String text})> segments,
+  ) {
+    if (segments.length <= 1) return segments;
+    final out = <({int pageNumber, String text})>[segments.first];
+
+    for (var i = 1; i < segments.length; i++) {
+      final prev = out.last;
+      final next = segments[i];
+      final prevText = prev.text.trimRight();
+      final nextText = next.text.trimLeft();
+      if (prevText.isEmpty || nextText.isEmpty) {
+        out.add(next);
+        continue;
+      }
+
+      final endsTerminally = RegExp(
+        r'[.!?…:]["”’»)\]]*$',
+      ).hasMatch(prevText);
+      final startsContinuation = RegExp(
+        r'^[a-záéíóúüñ,;)\]]',
+      ).hasMatch(nextText);
+
+      if (!endsTerminally && startsContinuation) {
+        // Pull only the first sentence fragment from nextText onto prevText so
+        // the rest of nextText stays anchored to next.pageNumber.
+        final nextSentences = splitIntoSentences(nextText);
+        if (nextSentences.isNotEmpty) {
+          final continuation = nextSentences.first;
+          final remainder = nextSentences.length > 1
+              ? nextSentences.sublist(1).join(' ').trim()
+              : '';
+          out[out.length - 1] = (
+            pageNumber: prev.pageNumber,
+            text: '$prevText $continuation',
+          );
+          if (remainder.isNotEmpty) {
+            out.add((pageNumber: next.pageNumber, text: remainder));
+          }
+          continue;
+        }
+      }
+      out.add(next);
+    }
+    return out;
+  }
+
+  /// Abbreviation-, initial-, decimal-, and dialogue-quote-aware sentence
+  /// splitter (`v2-abbrev-quotes-pagebridge`).
+  static List<String> splitIntoSentences(String paragraph) {
+    final text = paragraph.trim();
+    if (text.isEmpty) return const [];
+
+    final sentences = <String>[];
+    var start = 0;
+    final len = text.length;
+
+    bool isClosingWrapper(String ch) =>
+        ch == '"' ||
+        ch == '”' ||
+        ch == '’' ||
+        ch == '»' ||
+        ch == ')' ||
+        ch == ']';
+
+    bool isOpeningStarter(String ch) => RegExp(
+      r'[A-ZÁÉÍÓÚÜÑ0-9"“«¿¡(\[]',
+    ).hasMatch(ch);
+
+    var i = 0;
+    var inDoubleQuote = false;
+    var parenDepth = 0;
+    while (i < len) {
+      final ch = text[i];
+      if (ch == '"') {
+        inDoubleQuote = !inDoubleQuote;
+      } else if (ch == '“' || ch == '«') {
+        inDoubleQuote = true;
+      } else if (ch == '”' || ch == '»') {
+        inDoubleQuote = false;
+      } else if (ch == '(') {
+        parenDepth++;
+      } else if (ch == ')' && parenDepth > 0) {
+        parenDepth--;
+      }
+
+      if (ch == '.' || ch == '!' || ch == '?' || ch == '…') {
+        // Consume ellipsis "..." or repeated "?!".
+        var endPunct = i;
+        while (endPunct + 1 < len &&
+            (text[endPunct + 1] == '.' ||
+                text[endPunct + 1] == '!' ||
+                text[endPunct + 1] == '?' ||
+                text[endPunct + 1] == '…')) {
+          endPunct++;
+        }
+
+        // Skip decimals / version numbers like 3.14 or v0.8.0.
+        if (ch == '.' &&
+            i > 0 &&
+            endPunct + 1 < len &&
+            RegExp(r'\d').hasMatch(text[i - 1]) &&
+            RegExp(r'\d').hasMatch(text[endPunct + 1])) {
+          i = endPunct + 1;
+          continue;
+        }
+
+        // Include any immediately following closing quotes/parentheses,
+        // updating quote/paren state as we consume them.
+        var boundary = endPunct + 1;
+        while (boundary < len && isClosingWrapper(text[boundary])) {
+          final w = text[boundary];
+          if (w == '"') {
+            inDoubleQuote = !inDoubleQuote;
+          } else if (w == '”' || w == '»') {
+            inDoubleQuote = false;
+          } else if (w == ')' && parenDepth > 0) {
+            parenDepth--;
+          }
+          boundary++;
+        }
+
+        // Invariant: never split inside an open quote or parenthetical unless
+        // the current span is already long (> 200 chars) so dialogue like
+        // `She said, "Wait! Stop!" and ran.` stays intact.
+        if ((inDoubleQuote || parenDepth > 0) && (boundary - start) < 200) {
+          i = boundary;
+          continue;
+        }
+
+        // Must be followed by whitespace (or end of paragraph).
+        if (boundary < len && !RegExp(r'\s').hasMatch(text[boundary])) {
+          i = boundary;
+          continue;
+        }
+
+        // Skip whitespace to peek at the next token.
+        var nextNonSpace = boundary;
+        while (nextNonSpace < len &&
+            RegExp(r'\s').hasMatch(text[nextNonSpace])) {
+          nextNonSpace++;
+        }
+
+        if (nextNonSpace >= len) {
+          i = nextNonSpace;
+          continue;
+        }
+
+        // If a closing quote was immediately followed by a lowercase dialogue
+        // tag (e.g. `"Wait!" she whispered.`), keep the tag attached to the quote.
+        final closedQuote =
+            boundary > endPunct + 1 &&
+            RegExp(r'["”»]$').hasMatch(text.substring(endPunct + 1, boundary));
+        if (closedQuote &&
+            RegExp(r'^[a-záéíóúüñ]').hasMatch(text[nextNonSpace])) {
+          i = nextNonSpace;
+          continue;
+        }
+
+        // Check if period belongs to a known abbreviation or single-letter initial.
+        if (ch == '.' && endPunct == i) {
+          final prefix = text.substring(start, i);
+          final wordMatch = RegExp(
+            r'([A-Za-zÁÉÍÓÚáéíóúÜüÑñ.]+)$',
+          ).firstMatch(prefix);
+          if (wordMatch != null) {
+            final rawWord = wordMatch.group(1)!;
+            final lowerWord = rawWord.toLowerCase();
+            final strippedDots = lowerWord.replaceAll('.', '');
+            final isSingleInitial =
+                rawWord.length == 1 && RegExp(r'[A-ZÁÉÍÓÚÜÑ]').hasMatch(rawWord);
+            if (isSingleInitial ||
+                _nonTerminalAbbreviations.contains(lowerWord) ||
+                _nonTerminalAbbreviations.contains(strippedDots)) {
+              i = nextNonSpace;
+              continue;
+            }
+          }
+        }
+
+        // Split if next token looks like a new sentence starter (or after ! / ? / …).
+        final strongTerminal = ch == '!' || ch == '?' || ch == '…';
+        if (strongTerminal || isOpeningStarter(text[nextNonSpace])) {
+          final slice = text.substring(start, boundary).trim();
+          if (slice.isNotEmpty) sentences.add(slice);
+          start = nextNonSpace;
+          i = nextNonSpace;
+          continue;
+        }
+      }
+      i++;
+    }
+
+    final tail = text.substring(start).trim();
+    if (tail.isNotEmpty) sentences.add(tail);
+    return sentences;
+  }
+
   static List<String> splitIntoTtsChunks(
     String text, {
     int maxChars = 320,
@@ -729,7 +965,7 @@ class LocalPdfProcessor {
     for (final paragraph in text.split('\n\n')) {
       final para = paragraph.trim();
       if (para.isEmpty) continue;
-      final sentences = para.split(_sentenceSplitRe);
+      final sentences = splitIntoSentences(para);
       var current = '';
 
       for (final rawSentence in sentences) {
@@ -773,18 +1009,156 @@ class LocalPdfProcessor {
     final parts = <String>[];
     var remaining = sentence.trim();
     while (remaining.length > maxChars) {
+      // Aim for a balanced split near the midpoint if only 2 chunks are needed,
+      // otherwise near maxChars, preferring natural clause punctuation.
+      final ideal = remaining.length <= maxChars * 1.7
+          ? remaining.length ~/ 2
+          : (maxChars * 0.82).round();
       final window = remaining.substring(0, maxChars);
-      var cut = window.lastIndexOf('; ');
-      final comma = window.lastIndexOf(', ');
-      final space = window.lastIndexOf(' ');
-      if (comma > cut) cut = comma;
-      if (space > cut) cut = space;
-      if (cut < maxChars ~/ 3) cut = maxChars;
+
+      int bestCutFor(List<String> delimiters) {
+        var bestIdx = -1;
+        var bestDist = 1 << 20;
+        for (final delim in delimiters) {
+          var searchFrom = maxChars ~/ 3;
+          while (searchFrom < window.length) {
+            final idx = window.indexOf(delim, searchFrom);
+            if (idx < 0) break;
+            final cutPos = idx + delim.length;
+            final dist = (cutPos - ideal).abs();
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = cutPos;
+            }
+            searchFrom = idx + 1;
+          }
+        }
+        return bestIdx;
+      }
+
+      var cut = bestCutFor(const ['; ', ' — ', ' – ', ': ']);
+      if (cut < 0) cut = bestCutFor(const [', ']);
+      if (cut < 0) cut = bestCutFor(const [' ']);
+      if (cut < maxChars ~/ 3) {
+        // Invariant: NEVER chop a word in half. Prefer the nearest space even
+        // if slightly past maxChars; only hard-cut if the entire span is one
+        // unbroken token with zero spaces.
+        final nextSpace = remaining.indexOf(' ', maxChars);
+        final prevSpace = window.lastIndexOf(' ');
+        if (prevSpace > 0) {
+          cut = prevSpace + 1;
+        } else if (nextSpace > 0) {
+          cut = nextSpace + 1;
+        } else {
+          break;
+        }
+      }
+
       parts.add(remaining.substring(0, cut).trim());
       remaining = remaining.substring(cut).trim();
     }
     if (remaining.isNotEmpty) parts.add(remaining);
     return parts;
+  }
+
+  /// Surgically replaces ONLY [chapterIndex]'s batches with [replacementChapterBatches],
+  /// preserving every other chapter's existing audio, timings, and `done` status
+  /// untouched, re-indexing `batchIndex` sequentially, and returning updated TOC ranges.
+  static ({
+    List<AudioBatchRecord> batches,
+    List<TocEntry> tocEntries,
+    List<String> staleAudioPaths,
+    int chapterStartBatchIndex,
+  }) spliceChapterBatches({
+    required String bookId,
+    required List<AudioBatchRecord> existingBatches,
+    required List<TocEntry> existingToc,
+    required int chapterIndex,
+    required List<LocalBatch> replacementChapterBatches,
+  }) {
+    final before = <AudioBatchRecord>[];
+    final stalePaths = <String>[];
+    final after = <AudioBatchRecord>[];
+    var sawTarget = false;
+
+    for (final b in existingBatches) {
+      if (b.chapterIndex == chapterIndex) {
+        sawTarget = true;
+        if (b.localAudioPath != null && b.localAudioPath!.isNotEmpty) {
+          stalePaths.add(b.localAudioPath!);
+        }
+      } else if (!sawTarget && b.chapterIndex < chapterIndex) {
+        before.add(b);
+      } else {
+        after.add(b);
+      }
+    }
+
+    final chapterStart = before.length;
+    final spliced = <AudioBatchRecord>[];
+    var nextIdx = 0;
+
+    for (final b in before) {
+      spliced.add(b.copyWith(batchIndex: nextIdx++));
+    }
+    for (final lb in replacementChapterBatches) {
+      spliced.add(
+        AudioBatchRecord(
+          bookId: bookId,
+          batchIndex: nextIdx++,
+          chapterIndex: chapterIndex,
+          chapterTitle: lb.chapterTitle,
+          previewText: lb.chunks.map((c) => c.text).join(' '),
+          status: 'pending',
+          pageNumber: lb.pageNumber,
+          slicingVersion: slicingVersion,
+        ),
+      );
+    }
+    for (final b in after) {
+      spliced.add(b.copyWith(batchIndex: nextIdx++));
+    }
+
+    // Recompute chapter -> (minBatchIndex, maxBatchIndex) so TOC ranges stay exact.
+    final chapRanges = <int, (int start, int end)>{};
+    for (final b in spliced) {
+      final cur = chapRanges[b.chapterIndex];
+      if (cur == null) {
+        chapRanges[b.chapterIndex] = (b.batchIndex, b.batchIndex);
+      } else {
+        chapRanges[b.chapterIndex] = (
+          b.batchIndex < cur.$1 ? b.batchIndex : cur.$1,
+          b.batchIndex > cur.$2 ? b.batchIndex : cur.$2,
+        );
+      }
+    }
+
+    final updatedToc = <TocEntry>[];
+    for (var i = 0; i < existingToc.length; i++) {
+      final entry = existingToc[i];
+      final range = chapRanges[i];
+      if (range != null) {
+        updatedToc.add(
+          TocEntry(
+            title: entry.title,
+            level: entry.level,
+            pageNumber: entry.pageNumber,
+            startBatchIndex: range.$1,
+            endBatchIndex: range.$2,
+            source: entry.source,
+          ),
+        );
+      } else {
+        updatedToc.add(entry);
+      }
+    }
+
+    return (
+      batches: spliced,
+      tocEntries: updatedToc,
+      staleAudioPaths: stalePaths,
+      chapterStartBatchIndex: chapterStart,
+    );
   }
 
   static String detectLanguageSimple(String sampleText) {

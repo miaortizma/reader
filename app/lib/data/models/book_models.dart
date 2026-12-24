@@ -410,6 +410,7 @@ class AudioBatchRecord {
     this.previewText = '',
     this.chunkTimings = const [],
     this.pageNumber = 0,
+    this.slicingVersion = 'v1-legacy',
   });
 
   final String bookId;
@@ -422,6 +423,7 @@ class AudioBatchRecord {
   final String previewText;
   final List<ChunkTiming> chunkTimings;
   final int pageNumber;
+  final String slicingVersion;
 
   bool get isDone => status == 'done' && localAudioPath != null;
 
@@ -430,16 +432,18 @@ class AudioBatchRecord {
       : previewText;
 
   AudioBatchRecord copyWith({
+    int? batchIndex,
     String? localAudioPath,
     double? durationSec,
     String? status,
     String? previewText,
     List<ChunkTiming>? chunkTimings,
     int? pageNumber,
+    String? slicingVersion,
   }) {
     return AudioBatchRecord(
       bookId: bookId,
-      batchIndex: batchIndex,
+      batchIndex: batchIndex ?? this.batchIndex,
       chapterIndex: chapterIndex,
       chapterTitle: chapterTitle,
       localAudioPath: localAudioPath ?? this.localAudioPath,
@@ -448,6 +452,7 @@ class AudioBatchRecord {
       previewText: previewText ?? this.previewText,
       chunkTimings: chunkTimings ?? this.chunkTimings,
       pageNumber: pageNumber ?? this.pageNumber,
+      slicingVersion: slicingVersion ?? this.slicingVersion,
     );
   }
 
@@ -464,6 +469,7 @@ class AudioBatchRecord {
         ? ''
         : jsonEncode(chunkTimings.map((c) => c.toJson()).toList()),
     'page_number': pageNumber,
+    'slicing_version': slicingVersion,
   };
 
   factory AudioBatchRecord.fromMap(Map<String, Object?> map) {
@@ -492,6 +498,7 @@ class AudioBatchRecord {
       previewText: map['preview_text'] as String? ?? '',
       chunkTimings: timings,
       pageNumber: (map['page_number'] as int?) ?? 0,
+      slicingVersion: (map['slicing_version'] as String?) ?? 'v1-legacy',
     );
   }
 }

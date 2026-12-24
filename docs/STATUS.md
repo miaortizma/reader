@@ -1,9 +1,10 @@
 # Reader — Project Status
 
-**Current Release:** `v0.8.0` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
+**Current Release:** `v0.8.1` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
 **Primary Platform:** Android (`arm64-v8a`, `minSdk 24`, offline-first Flutter)
 
-## Shipped Capabilities (`v0.8.0`)
+## Shipped Capabilities (`v0.8.1`)
+- **Versioned Sentence Slicing (`v2-abbrev-quotes-pagebridge`) & Surgical Per-Chapter Reprocessing:** Upgraded `LocalPdfProcessor` with abbreviation/initial/decimal protection (`Dr.`, `J. R. R.`, `Sr.`, `Fig. 2`, `3.14`), balanced quote/parenthetical preservation, fake mid-sentence paragraph-break healing, cross-page sentence bridging, and zero mid-word chops. Persisted `slicing_version` per batch in SQLite DB v9 so `PlayerScreen` detects chapters sliced by older versions and offers 1-tap **Actualizar capítulo** to re-slice & re-synthesize ONLY that chapter without touching any other chapter's audio.
 - **Private On-Device Voice Cloning (`docs/specs/001-voice-cloning/spec.md`):** 100% offline, zero-cloud voice cloning for **both Spanish (`ES`) and English (`EN`)** using `sherpa_onnx 2.0.4`'s `OfflineTtsPocketModelConfig` (Pocket TTS INT8) + `haex-space/pocket-tts-sherpa-onnx` packs. Includes native Android `AudioRecord` 24kHz WAV microphone capture (`MethodChannel`), `.wav` file import, silence trimming & peak normalization, SQLite DB v8 `voice_profiles` + per-language `voice_samples` (with automatic cross-lingual fallback), `android:allowBackup="false"` privacy protection, **Mi Voz (Clonación Offline)** studio in Settings, and voice-profile pickers in Upload & Edit Book Settings.
 - **PDF Tap-to-Jump, Auto Page Sync & Cross-Batch ±10s Seek:** Tapping any word/region on the rendered PDF jumps directly to that sentence (and synthesizes it if pending); automatic PDF page advancement now works seamlessly across both new and legacy pre-v0.6.0 books (automatic `page_number` backfill + TOC fallback); `-10s` / `+10s` buttons (and smart 2s resume rewind) now cross multiple short fragments seamlessly instead of clamping to a single sentence.
 - **Second Automatic Bookmark (`auto_scroll`):** Automatically remembers the last paragraph you manually scrolled to (`Último scroll manual`) in the unified `bookmarks` table, pinned right below `auto_furthest` in `Índice → Marcadores` and sharing `_jumpToBookmark()`.

@@ -597,6 +597,7 @@ class ReaderAppState extends ChangeNotifier {
               previewText: b.chunks.map((c) => c.text).join(' '),
               status: 'pending',
               pageNumber: b.pageNumber,
+              slicingVersion: LocalPdfProcessor.slicingVersion,
             ),
           )
           .toList();
@@ -624,6 +625,74 @@ class ReaderAppState extends ChangeNotifier {
     );
     await refreshBooks();
     return (batches: finalBatches, tocEntries: manifest.tocEntries);
+  }
+
+  /// Surgically re-slices ONLY [chapterIndex] using the latest
+  /// [LocalPdfProcessor.slicingVersion], preserving all other chapters' audio
+  /// files, timings, and `done` status untouched.
+  Future<AudioBatchRecord?> reprocessChapterWithLatestSlicing(
+    BookRecord book,
+    int chapterIndex,
+  ) async {
+    final latestBook = await db.getBook(book.id) ?? book;
+    final existingBatches = await db.listBatchesForBook(latestBook.id);
+    if (existingBatches.isEmpty) return null;
+
+    LocalPdfProcessor.clearCacheForPath(latestBook.pdfLocalPath);
+    final manifest = await LocalPdfProcessor.preparePdfFile(
+      File(latestBook.pdfLocalPath),
+      languageOverride: latestBook.language,
+    );
+
+    final replacement = manifest.batches
+        .where((b) => b.chapterIndex == chapterIndex)
+        .toList();
+    if (replacement.isEmpty) return null;
+
+    final spliced = LocalPdfProcessor.spliceChapterBatches(
+      bookId: latestBook.id,
+      existingBatches: existingBatches,
+      existingToc: latestBook.tocEntries.isNotEmpty
+          ? latestBook.tocEntries
+          : manifest.tocEntries,
+      chapterIndex: chapterIndex,
+      replacementChapterBatches: replacement,
+    );
+
+    for (final stalePath in spliced.staleAudioPaths) {
+      try {
+        final f = File(stalePath);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+
+    await db.deleteBatchesForBook(latestBook.id);
+    await db.upsertBatches(spliced.batches);
+
+    final completedCount = spliced.batches.where((b) => b.isDone).length;
+    await db.updateBookMetadataPreservingCheckpoint(
+      latestBook.copyWith(
+        totalBatches: spliced.batches.length,
+        completedBatches: completedCount,
+        tocEntries: spliced.tocEntries,
+        status: completedCount >= spliced.batches.length
+            ? BookStatus.ready
+            : BookStatus.paused,
+      ),
+    );
+
+    if (playerService.currentBookId == latestBook.id) {
+      try {
+        await playerService.appendNewBatches(spliced.batches);
+      } catch (_) {}
+    }
+    await refreshBooks();
+
+    if (spliced.chapterStartBatchIndex >= 0 &&
+        spliced.chapterStartBatchIndex < spliced.batches.length) {
+      return spliced.batches[spliced.chapterStartBatchIndex];
+    }
+    return null;
   }
 
   void cancelActiveConversion() {

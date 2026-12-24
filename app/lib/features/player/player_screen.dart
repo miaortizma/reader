@@ -4,6 +4,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
+import '../../core/local_tts/local_pdf_processor.dart';
 import '../../data/models/book_models.dart';
 import 'pdf_debug_pane.dart';
 
@@ -77,6 +78,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _focusMode = false;
   bool _debugPdfSplit = false;
   bool _fullPdfKaraoke = false;
+  bool _upgradingChapterSlicing = false;
   Timer? _sleepTimer;
   int? _sleepMinutesRemaining;
 
@@ -466,6 +468,56 @@ class _PlayerScreenState extends State<PlayerScreen>
       );
   }
 
+  bool _chapterHasLegacySlicing(int chapterIndex) {
+    return _batches.any(
+      (b) =>
+          b.chapterIndex == chapterIndex &&
+          b.slicingVersion != LocalPdfProcessor.slicingVersion,
+    );
+  }
+
+  Future<void> _upgradeChapterSlicing(int chapterIndex) async {
+    if (_upgradingChapterSlicing) return;
+    setState(() => _upgradingChapterSlicing = true);
+    try {
+      final startBatch = await widget.appState
+          .reprocessChapterWithLatestSlicing(widget.book, chapterIndex);
+      final refreshedBatches = await widget.appState.db.listBatchesForBook(
+        widget.book.id,
+      );
+      final latestBook = await widget.appState.db.getBook(widget.book.id);
+      if (!mounted) return;
+      setState(() {
+        _batches = refreshedBatches;
+        if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
+          _tocEntries = latestBook.tocEntries;
+        }
+      });
+      if (startBatch != null) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Capítulo actualizado al nuevo corte (${LocalPdfProcessor.slicingVersion}). Sintetizando solo este capítulo...',
+              ),
+            ),
+          );
+        await _jumpOrGenerateBatch(startBatch, recenter: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(content: Text('No se pudo actualizar capítulo: $e')),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _upgradingChapterSlicing = false);
+    }
+  }
+
   void _showParagraphActionsSheet(
     AudioBatchRecord batch, {
     required bool isActive,
@@ -512,6 +564,18 @@ class _PlayerScreenState extends State<PlayerScreen>
                 onTap: () {
                   Navigator.of(ctx).pop();
                   _jumpOrGenerateBatch(batch, recenter: false);
+                },
+              ),
+            if (_chapterHasLegacySlicing(batch.chapterIndex))
+              ListTile(
+                leading: const Icon(Icons.auto_fix_high_outlined),
+                title: const Text('Actualizar corte de oraciones del capítulo'),
+                subtitle: const Text(
+                  'Reprocesa solo este capítulo con el nuevo divisor sin tocar el resto del libro',
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  unawaited(_upgradeChapterSlicing(batch.chapterIndex));
                 },
               ),
           ],
@@ -932,6 +996,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             ),
           if (showReaderContent && !_focusMode)
             _buildChapterProgressBar(context, player),
+          if (showReaderContent && !_focusMode)
+            _buildLegacySlicingBanner(context, player),
           Expanded(
             child: showReaderContent
                 ? SafeArea(
@@ -1228,6 +1294,60 @@ class _PlayerScreenState extends State<PlayerScreen>
         .where((w) => w.isNotEmpty)
         .toList();
     return (words: words, activeWordIdx: 0);
+  }
+
+  Widget _buildLegacySlicingBanner(BuildContext context, AudioPlayer player) {
+    if (_batches.isEmpty) return const SizedBox.shrink();
+    final colorScheme = Theme.of(context).colorScheme;
+    return StreamBuilder<int?>(
+      stream: player.currentIndexStream,
+      builder: (context, idxSnap) {
+        final activeIdx = _resolveActiveBatchIndex(player, idxSnap.data);
+        final batch = activeIdx >= 0 ? _batchByIndex(activeIdx) : null;
+        if (batch == null || !_chapterHasLegacySlicing(batch.chapterIndex)) {
+          return const SizedBox.shrink();
+        }
+        return Material(
+          key: const ValueKey('legacy_slicing_banner'),
+          color: colorScheme.secondaryContainer.withAlpha(140),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.auto_fix_high_outlined,
+                  size: 16,
+                  color: colorScheme.onSecondaryContainer,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Corte de oraciones anterior en este capítulo',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _upgradingChapterSlicing
+                      ? null
+                      : () => unawaited(
+                          _upgradeChapterSlicing(batch.chapterIndex),
+                        ),
+                  child: Text(
+                    _upgradingChapterSlicing
+                        ? 'Actualizando...'
+                        : 'Actualizar capítulo',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildChapterProgressBar(BuildContext context, AudioPlayer player) {
