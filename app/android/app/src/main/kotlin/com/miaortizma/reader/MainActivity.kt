@@ -1,25 +1,223 @@
 package com.miaortizma.reader
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     private val pdfExecutor = Executors.newSingleThreadExecutor()
+    private val recordExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val isRecording = AtomicBoolean(false)
+    private var recordingOutputPath: String? = null
+    private var recordingSampleRate: Int = 24000
+    private var recordingBytesWritten: Int = 0
+    private var pendingPermResult: MethodChannel.Result? = null
+    private var pendingPermPath: String? = null
+    private var pendingPermSampleRate: Int = 24000
+
+    companion object {
+        private const val REQ_RECORD_AUDIO = 4091
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        setupPdfRendererChannel(flutterEngine)
+        setupVoiceRecorderChannel(flutterEngine)
+    }
+
+    private fun setupVoiceRecorderChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.miaortizma.reader/voice_recorder",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startRecording" -> {
+                    val path = call.argument<String>("path")
+                    val sampleRate = call.argument<Int>("sampleRate") ?: 24000
+                    if (path.isNullOrEmpty()) {
+                        result.error("INVALID_ARGS", "Missing output WAV path", null)
+                        return@setMethodCallHandler
+                    }
+                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        pendingPermResult = result
+                        pendingPermPath = path
+                        pendingPermSampleRate = sampleRate
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.RECORD_AUDIO),
+                            REQ_RECORD_AUDIO,
+                        )
+                        return@setMethodCallHandler
+                    }
+                    startWavRecording(path, sampleRate, result)
+                }
+
+                "stopRecording" -> {
+                    if (!isRecording.getAndSet(false)) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    recordExecutor.execute {
+                        val outPath = recordingOutputPath
+                        val durationSec = if (recordingSampleRate > 0) {
+                            recordingBytesWritten.toDouble() / (recordingSampleRate * 2.0)
+                        } else {
+                            0.0
+                        }
+                        mainHandler.post {
+                            result.success(
+                                mapOf(
+                                    "path" to outPath,
+                                    "durationSec" to durationSec,
+                                    "sampleRate" to recordingSampleRate,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_RECORD_AUDIO) {
+            val res = pendingPermResult
+            val path = pendingPermPath
+            val rate = pendingPermSampleRate
+            pendingPermResult = null
+            pendingPermPath = null
+            if (res == null || path == null) return
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startWavRecording(path, rate, res)
+            } else {
+                res.error("PERMISSION_DENIED", "Se requiere permiso de micrófono para grabar tu voz.", null)
+            }
+        }
+    }
+
+    private fun startWavRecording(path: String, sampleRate: Int, result: MethodChannel.Result) {
+        if (isRecording.get()) {
+            result.error("ALREADY_RECORDING", "Recording already in progress", null)
+            return
+        }
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (minBuf <= 0) {
+            result.error("AUDIO_UNAVAILABLE", "AudioRecord unsupported at ${sampleRate}Hz", null)
+            return
+        }
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2,
+            )
+        } catch (e: SecurityException) {
+            result.error("PERMISSION_DENIED", e.message, null)
+            return
+        }
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            result.error("INIT_FAILED", "Failed to initialize AudioRecord", null)
+            return
+        }
+
+        val outFile = File(path)
+        outFile.parentFile?.mkdirs()
+        recordingOutputPath = path
+        recordingSampleRate = sampleRate
+        recordingBytesWritten = 0
+        isRecording.set(true)
+
+        recordExecutor.execute {
+            val buffer = ByteArray(minBuf)
+            var totalBytes = 0
+            try {
+                FileOutputStream(outFile).use { fos ->
+                    // Reserve 44-byte WAV header; patched on stop.
+                    fos.write(ByteArray(44))
+                    recorder.startRecording()
+                    while (isRecording.get()) {
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            fos.write(buffer, 0, read)
+                            totalBytes += read
+                        }
+                    }
+                    recorder.stop()
+                }
+                patchWavHeader(outFile, sampleRate, totalBytes)
+                recordingBytesWritten = totalBytes
+            } catch (_: Exception) {
+                isRecording.set(false)
+            } finally {
+                recorder.release()
+            }
+        }
+        result.success(true)
+    }
+
+    private fun patchWavHeader(file: File, sampleRate: Int, pcmDataLen: Int) {
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        val byteRate = sampleRate * 2
+        header.put("RIFF".toByteArray())
+        header.putInt(36 + pcmDataLen)
+        header.put("WAVE".toByteArray())
+        header.put("fmt ".toByteArray())
+        header.putInt(16) // PCM chunk size
+        header.putShort(1) // PCM format
+        header.putShort(1) // mono
+        header.putInt(sampleRate)
+        header.putInt(byteRate)
+        header.putShort(2) // block align
+        header.putShort(16) // bits per sample
+        header.put("data".toByteArray())
+        header.putInt(pcmDataLen)
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.seek(0)
+            raf.write(header.array())
+        }
+    }
+
+    private fun setupPdfRendererChannel(flutterEngine: FlutterEngine) {
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.miaortizma.reader/pdf_renderer",
@@ -121,7 +319,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        isRecording.set(false)
         pdfExecutor.shutdown()
+        recordExecutor.shutdown()
         super.onDestroy()
     }
 }

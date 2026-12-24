@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app_state.dart';
 import '../../data/models/book_models.dart';
 import '../player/player_screen.dart';
+import '../settings/voice_profiles_sheet.dart';
 import '../upload/upload_sheet.dart';
 
 class LibraryScreen extends StatelessWidget {
@@ -595,7 +596,9 @@ class _EditBookSettingsSheetState extends State<_EditBookSettingsSheet> {
         const {'auto', 'es', 'en'}.contains(widget.book.language)
             ? widget.book.language
             : 'auto';
-    _selectedVoice = _selectedEngine.normalizeVoiceId(widget.book.voice);
+    _selectedVoice = _selectedEngine.supportsVoiceCloning
+        ? widget.book.voice
+        : _selectedEngine.normalizeVoiceId(widget.book.voice);
   }
 
   Future<void> _save({required bool startAfter}) async {
@@ -661,7 +664,16 @@ class _EditBookSettingsSheetState extends State<_EditBookSettingsSheet> {
                 if (v != null) {
                   setState(() {
                     _selectedEngine = v;
-                    _selectedVoice = v.normalizeVoiceId(_selectedVoice);
+                    if (v.supportsVoiceCloning) {
+                      final readyProfiles = widget.appState.voiceProfiles
+                          .where((p) => p.hasAnySample)
+                          .toList();
+                      _selectedVoice = readyProfiles.isNotEmpty
+                          ? readyProfiles.first.id
+                          : '';
+                    } else {
+                      _selectedVoice = v.normalizeVoiceId(_selectedVoice);
+                    }
                   });
                 }
               },
@@ -691,25 +703,28 @@ class _EditBookSettingsSheetState extends State<_EditBookSettingsSheet> {
               },
             ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              key: ValueKey('edit_voice_${_selectedEngine.id}'),
-              initialValue: _selectedEngine.normalizeVoiceId(_selectedVoice),
-              decoration: const InputDecoration(
-                labelText: 'Voz',
-                border: OutlineInputBorder(),
+            if (_selectedEngine.supportsVoiceCloning)
+              _buildVoiceProfilePicker(context)
+            else
+              DropdownButtonFormField<String>(
+                key: ValueKey('edit_voice_${_selectedEngine.id}'),
+                initialValue: _selectedEngine.normalizeVoiceId(_selectedVoice),
+                decoration: const InputDecoration(
+                  labelText: 'Voz',
+                  border: OutlineInputBorder(),
+                ),
+                items: _selectedEngine.voices
+                    .map(
+                      (v) => DropdownMenuItem(
+                        value: v.id,
+                        child: Text(v.label, overflow: TextOverflow.ellipsis),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setState(() => _selectedVoice = v);
+                },
               ),
-              items: _selectedEngine.voices
-                  .map(
-                    (v) => DropdownMenuItem(
-                      value: v.id,
-                      child: Text(v.label, overflow: TextOverflow.ellipsis),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) setState(() => _selectedVoice = v);
-              },
-            ),
             const SizedBox(height: 16),
             Row(
               children: [
@@ -732,6 +747,59 @@ class _EditBookSettingsSheetState extends State<_EditBookSettingsSheet> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildVoiceProfilePicker(BuildContext context) {
+    final readyProfiles = widget.appState.voiceProfiles
+        .where((p) => p.hasAnySample)
+        .toList();
+    if (readyProfiles.isEmpty) {
+      return OutlinedButton.icon(
+        onPressed: () async {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => VoiceProfilesScreen(appState: widget.appState),
+            ),
+          );
+          if (!mounted) return;
+          final updated = widget.appState.voiceProfiles
+              .where((p) => p.hasAnySample)
+              .toList();
+          setState(() {
+            if (updated.isNotEmpty) _selectedVoice = updated.first.id;
+          });
+        },
+        icon: const Icon(Icons.mic_none),
+        label: const Text('Grabar o importar tu voz primero'),
+      );
+    }
+
+    final currentValue = readyProfiles.any((p) => p.id == _selectedVoice)
+        ? _selectedVoice
+        : readyProfiles.first.id;
+
+    return DropdownButtonFormField<String>(
+      key: ValueKey('edit_clone_${readyProfiles.length}'),
+      initialValue: currentValue,
+      decoration: const InputDecoration(
+        labelText: 'Perfil de voz clonada',
+        border: OutlineInputBorder(),
+      ),
+      items: readyProfiles
+          .map(
+            (profile) => DropdownMenuItem(
+              value: profile.id,
+              child: Text(
+                '${profile.name} (${profile.samples.map((s) => s.language.toUpperCase()).join(' · ')})',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          )
+          .toList(),
+      onChanged: (v) {
+        if (v != null) setState(() => _selectedVoice = v);
+      },
     );
   }
 }

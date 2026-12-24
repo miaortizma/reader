@@ -756,8 +756,18 @@ class _PlayerScreenState extends State<PlayerScreen>
     });
 
     if (batch.isDone) {
-      final playableIdx = widget.appState.playerService.loadedBatches
+      var playableIdx = widget.appState.playerService.loadedBatches
           .indexWhere((b) => b.batchIndex == batch.batchIndex);
+      if (playableIdx < 0) {
+        // Recover if player playlist wasn't synced yet with newly completed batch.
+        if (widget.appState.playerService.currentBookId != widget.book.id) {
+          await widget.appState.playerService.loadBook(widget.book, _batches);
+        } else {
+          await widget.appState.playerService.appendNewBatches(_batches);
+        }
+        playableIdx = widget.appState.playerService.loadedBatches
+            .indexWhere((b) => b.batchIndex == batch.batchIndex);
+      }
       if (playableIdx >= 0) {
         _pendingAutoPlayBatchIndex = null;
         await widget.appState.playerService.seekToBatch(
@@ -1045,8 +1055,12 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   int _resolvePdfPageForBatch(AudioBatchRecord? batch) {
     if (batch == null) return 1;
-    if (batch.pageNumber > 0) return batch.pageNumber;
-    // Fallback for legacy pre-v0.6.0 books: interpolate from TOC entries.
+    final hasRealPageNumbers = _batches.any((b) => b.pageNumber > 1);
+    if (batch.pageNumber > 1 || (hasRealPageNumbers && batch.pageNumber > 0)) {
+      return batch.pageNumber;
+    }
+    // Fallback for legacy pre-v0.6.0 books whose batches all defaulted to
+    // pageNumber == 1: interpolate from TOC entries so pages still advance.
     for (var i = 0; i < _tocEntries.length; i++) {
       final entry = _tocEntries[i];
       if (batch.batchIndex >= entry.startBatchIndex &&
@@ -1061,7 +1075,80 @@ class _PlayerScreenState extends State<PlayerScreen>
         return entry.pageNumber + (frac * spanPages).floor();
       }
     }
-    return 1;
+    return batch.pageNumber > 0 ? batch.pageNumber : 1;
+  }
+
+  static String _normTapToken(String raw) =>
+      raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9áéíóúüñ]'), '');
+
+  Future<void> _handlePdfTap(int pageNumber, List<String> contextWords) async {
+    if (_batches.isEmpty) return;
+    final queryTokens = contextWords
+        .map(_normTapToken)
+        .where((t) => t.isNotEmpty)
+        .toList();
+
+    final onSamePage = _batches
+        .where((b) => _resolvePdfPageForBatch(b) == pageNumber)
+        .toList();
+    final nearPage = _batches
+        .where((b) => (_resolvePdfPageForBatch(b) - pageNumber).abs() <= 1)
+        .toList();
+    final candidates = onSamePage.isNotEmpty
+        ? onSamePage
+        : (nearPage.isNotEmpty ? nearPage : _batches);
+
+    AudioBatchRecord bestBatch = candidates.first;
+    if (queryTokens.isNotEmpty) {
+      var bestScore = -1;
+      for (final b in candidates) {
+        final batchTokens = b.fullText
+            .split(RegExp(r'\s+'))
+            .map(_normTapToken)
+            .where((t) => t.isNotEmpty)
+            .toSet();
+        if (batchTokens.isEmpty) continue;
+        var score = 0;
+        for (final qt in queryTokens) {
+          if (batchTokens.contains(qt)) {
+            score += qt.length >= 4 ? 3 : 1;
+          }
+        }
+        if (_resolvePdfPageForBatch(b) == pageNumber) {
+          score += 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestBatch = b;
+        }
+      }
+    }
+
+    var seekMs = 0;
+    if (bestBatch.chunkTimings.length > 1 && queryTokens.isNotEmpty) {
+      var bestChunkScore = -1;
+      for (final c in bestBatch.chunkTimings) {
+        final chunkTokens = c.text
+            .split(RegExp(r'\s+'))
+            .map(_normTapToken)
+            .where((t) => t.isNotEmpty)
+            .toSet();
+        var score = 0;
+        for (final qt in queryTokens) {
+          if (chunkTokens.contains(qt)) score++;
+        }
+        if (score > bestChunkScore) {
+          bestChunkScore = score;
+          seekMs = (c.startSec * 1000).round();
+        }
+      }
+    }
+
+    await _jumpOrGenerateBatch(
+      bestBatch,
+      recenter: false,
+      seekPositionMs: seekMs,
+    );
   }
 
   Widget _buildDebugSplitBody(BuildContext context, AudioPlayer player) {
@@ -1090,6 +1177,8 @@ class _PlayerScreenState extends State<PlayerScreen>
               isFullPdfMode: _fullPdfKaraoke,
               onToggleFullPdfMode: () =>
                   setState(() => _fullPdfKaraoke = !_fullPdfKaraoke),
+              onTapPdfPage: (tappedPage, contextWords) =>
+                  unawaited(_handlePdfTap(tappedPage, contextWords)),
             );
           },
         );

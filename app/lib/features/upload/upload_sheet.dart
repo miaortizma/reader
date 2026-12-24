@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../app_state.dart';
 import '../../data/models/book_models.dart';
+import '../settings/voice_profiles_sheet.dart';
 
 class UploadPdfSheet extends StatefulWidget {
   const UploadPdfSheet({super.key, required this.appState});
@@ -115,25 +116,28 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
               ),
             ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              key: ValueKey('upload_voice_${_selectedEngine.id}'),
-              initialValue: _selectedEngine.normalizeVoiceId(_selectedVoice),
-              decoration: const InputDecoration(
-                labelText: 'Voz',
-                border: OutlineInputBorder(),
+            if (_selectedEngine.supportsVoiceCloning)
+              _buildVoiceProfilePicker(context)
+            else
+              DropdownButtonFormField<String>(
+                key: ValueKey('upload_voice_${_selectedEngine.id}'),
+                initialValue: _selectedEngine.normalizeVoiceId(_selectedVoice),
+                decoration: const InputDecoration(
+                  labelText: 'Voz',
+                  border: OutlineInputBorder(),
+                ),
+                items: _selectedEngine.voices
+                    .map(
+                      (v) => DropdownMenuItem(
+                        value: v.id,
+                        child: Text(v.label, overflow: TextOverflow.ellipsis),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) setState(() => _selectedVoice = v);
+                },
               ),
-              items: _selectedEngine.voices
-                  .map(
-                    (v) => DropdownMenuItem(
-                      value: v.id,
-                      child: Text(v.label, overflow: TextOverflow.ellipsis),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) setState(() => _selectedVoice = v);
-              },
-            ),
             const SizedBox(height: 8),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
@@ -181,7 +185,16 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
                     if (v != null) {
                       setState(() {
                         _selectedEngine = v;
-                        _selectedVoice = v.normalizeVoiceId(_selectedVoice);
+                        if (v.supportsVoiceCloning) {
+                          final readyProfiles = widget.appState.voiceProfiles
+                              .where((p) => p.hasAnySample)
+                              .toList();
+                          _selectedVoice = readyProfiles.isNotEmpty
+                              ? readyProfiles.first.id
+                              : '';
+                        } else {
+                          _selectedVoice = v.normalizeVoiceId(_selectedVoice);
+                        }
                       });
                     }
                   },
@@ -223,6 +236,59 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildVoiceProfilePicker(BuildContext context) {
+    final readyProfiles = widget.appState.voiceProfiles
+        .where((p) => p.hasAnySample)
+        .toList();
+    if (readyProfiles.isEmpty) {
+      return OutlinedButton.icon(
+        onPressed: () async {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => VoiceProfilesScreen(appState: widget.appState),
+            ),
+          );
+          if (!mounted) return;
+          final updated = widget.appState.voiceProfiles
+              .where((p) => p.hasAnySample)
+              .toList();
+          setState(() {
+            if (updated.isNotEmpty) _selectedVoice = updated.first.id;
+          });
+        },
+        icon: const Icon(Icons.mic_none),
+        label: const Text('Grabar o importar tu voz primero'),
+      );
+    }
+
+    final currentValue = readyProfiles.any((p) => p.id == _selectedVoice)
+        ? _selectedVoice
+        : readyProfiles.first.id;
+
+    return DropdownButtonFormField<String>(
+      key: ValueKey('upload_clone_${readyProfiles.length}'),
+      initialValue: currentValue,
+      decoration: const InputDecoration(
+        labelText: 'Perfil de voz clonada',
+        border: OutlineInputBorder(),
+      ),
+      items: readyProfiles
+          .map(
+            (profile) => DropdownMenuItem(
+              value: profile.id,
+              child: Text(
+                '${profile.name} (${profile.samples.map((s) => s.language.toUpperCase()).join(' · ')})',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          )
+          .toList(),
+      onChanged: (v) {
+        if (v != null) setState(() => _selectedVoice = v);
+      },
     );
   }
 }

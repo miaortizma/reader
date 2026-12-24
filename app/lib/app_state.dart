@@ -12,6 +12,9 @@ import 'core/colab/mcp_client.dart';
 import 'core/colab/runtime_manager.dart';
 import 'core/local_tts/kokoro_model_manager.dart';
 import 'core/local_tts/local_pdf_processor.dart';
+import 'core/local_tts/native_voice_recorder.dart';
+import 'core/local_tts/pocket_model_manager.dart';
+import 'core/local_tts/wav_utils.dart';
 import 'core/pdf/native_pdf_page_renderer.dart';
 import 'core/pdf/pdf_word_layout.dart';
 import 'data/db/reader_database.dart';
@@ -45,6 +48,8 @@ class ReaderAppState extends ChangeNotifier {
     ColabMcpClient? mcpClient,
     ColabRuntimeManager? runtimeManager,
     KokoroModelManager? kokoroModelManager,
+    PocketModelManager? pocketModelManager,
+    VoiceRecorder? voiceRecorder,
     ConversionService? conversionService,
     AudioPlayerService? playerService,
     PdfPageRenderer? pdfPageRenderer,
@@ -61,6 +66,8 @@ class ReaderAppState extends ChangeNotifier {
           ownedStore: this.db,
         );
     this.kokoroModelManager = kokoroModelManager ?? KokoroModelManager();
+    this.pocketModelManager = pocketModelManager ?? PocketModelManager();
+    this.voiceRecorder = voiceRecorder ?? NativeVoiceRecorder();
     this.conversionService =
         conversionService ??
         ConversionService(
@@ -68,6 +75,7 @@ class ReaderAppState extends ChangeNotifier {
           mcpClient: this.mcpClient,
           runtimeManager: this.runtimeManager,
           kokoroModelManager: this.kokoroModelManager,
+          pocketModelManager: this.pocketModelManager,
         );
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
@@ -87,6 +95,8 @@ class ReaderAppState extends ChangeNotifier {
   late final ColabMcpClient mcpClient;
   late final ColabRuntimeManager runtimeManager;
   late final KokoroModelManager kokoroModelManager;
+  late final PocketModelManager pocketModelManager;
+  late final VoiceRecorder voiceRecorder;
   late final ConversionService conversionService;
   late final AudioPlayerService playerService;
   late final PdfPageRenderer pdfPageRenderer;
@@ -111,6 +121,12 @@ class ReaderAppState extends ChangeNotifier {
   String? localModelStatus;
   double? localModelProgress;
 
+  List<VoiceProfileRecord> voiceProfiles = const [];
+  Map<String, bool> pocketModelReady = {'es': false, 'en': false};
+  String? downloadingPocketLang;
+  String? pocketModelStatus;
+  double? pocketModelProgress;
+
   Future<void> initialize() async {
     isLoading = true;
     notifyListeners();
@@ -118,6 +134,11 @@ class ReaderAppState extends ChangeNotifier {
       authConfig = await authService.loadConfig();
       credentials = await authService.loadCredentials();
       localKokoroReady = await kokoroModelManager.isModelReady();
+      pocketModelReady = {
+        'es': await pocketModelManager.isModelReady('es'),
+        'en': await pocketModelManager.isModelReady('en'),
+      };
+      voiceProfiles = await db.listVoiceProfiles();
       final prefs = await db.getAllPrefs();
       appTheme = AppThemeOption.fromId(prefs['app_theme']);
       final savedFont = double.tryParse(prefs['reader_font_size'] ?? '');
@@ -211,6 +232,151 @@ class ReaderAppState extends ChangeNotifier {
     localModelStatus = null;
     localModelProgress = null;
     notifyListeners();
+  }
+
+  Future<void> refreshVoiceProfiles() async {
+    if (_disposed) return;
+    voiceProfiles = await db.listVoiceProfiles();
+    _safeNotify();
+  }
+
+  Future<void> refreshPocketModelStatus() async {
+    if (_disposed) return;
+    pocketModelReady = {
+      'es': await pocketModelManager.isModelReady('es'),
+      'en': await pocketModelManager.isModelReady('en'),
+    };
+    _safeNotify();
+  }
+
+  Future<VoiceProfileRecord> createVoiceProfile(
+    String name, {
+    String defaultLanguage = 'es',
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError('El nombre del perfil de voz no puede estar vacío.');
+    }
+    final profile = VoiceProfileRecord(
+      id: const Uuid().v4(),
+      name: trimmed,
+      defaultLanguage: defaultLanguage,
+      createdAt: DateTime.now().toUtc(),
+    );
+    await db.upsertVoiceProfile(profile);
+    await refreshVoiceProfiles();
+    return profile;
+  }
+
+  Future<String> buildTempRecordingPath(
+    String profileId,
+    String language,
+  ) async {
+    final docsDir = await getApplicationDocumentsDirectory();
+    final voicesDir = Directory(p.join(docsDir.path, 'voices'));
+    await voicesDir.create(recursive: true);
+    final lang = PocketModelManager.normalizeLanguage(language);
+    return p.join(
+      voicesDir.path,
+      'tmp_${profileId}_${lang}_${DateTime.now().millisecondsSinceEpoch}.wav',
+    );
+  }
+
+  Future<VoiceSampleRecord> saveVoiceSample({
+    required String profileId,
+    required String language,
+    required String sourceWavPath,
+  }) async {
+    final lang = PocketModelManager.normalizeLanguage(language);
+    final sourceFile = File(sourceWavPath);
+    final prepared = await WavUtils.readAndPrepareFile(sourceWavPath);
+    if (prepared.durationSec < 1.5) {
+      throw const FormatException(
+        'La muestra de voz es demasiado corta. Graba o importa al menos 3 segundos de voz clara.',
+      );
+    }
+
+    final docsDir = await getApplicationDocumentsDirectory();
+    final voicesDir = Directory(p.join(docsDir.path, 'voices'));
+    await voicesDir.create(recursive: true);
+
+    final destPath = p.join(voicesDir.path, '${profileId}_$lang.wav');
+    final encoded = WavUtils.encodePcm16Wav(
+      prepared.samples,
+      prepared.sampleRate,
+    );
+    await File(destPath).writeAsBytes(encoded, flush: true);
+
+    if (p.basename(sourceWavPath).startsWith('tmp_') &&
+        sourceWavPath != destPath) {
+      try {
+        await sourceFile.delete();
+      } catch (_) {}
+    }
+
+    final sample = VoiceSampleRecord(
+      id: '${profileId}_$lang',
+      profileId: profileId,
+      language: lang,
+      wavPath: destPath,
+      durationSec: prepared.durationSec,
+      createdAt: DateTime.now().toUtc(),
+    );
+    await db.upsertVoiceSample(sample);
+    await refreshVoiceProfiles();
+    return sample;
+  }
+
+  Future<void> deleteVoiceSample(VoiceSampleRecord sample) async {
+    await db.deleteVoiceSample(sample.id);
+    try {
+      final f = File(sample.wavPath);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+    await refreshVoiceProfiles();
+  }
+
+  Future<void> deleteVoiceProfile(VoiceProfileRecord profile) async {
+    for (final sample in profile.samples) {
+      try {
+        final f = File(sample.wavPath);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+    await db.deleteVoiceProfile(profile.id);
+    await refreshVoiceProfiles();
+  }
+
+  Future<void> downloadPocketModel(String language) async {
+    final lang = PocketModelManager.normalizeLanguage(language);
+    if (downloadingPocketLang != null) return;
+    downloadingPocketLang = lang;
+    pocketModelStatus = 'Iniciando descarga Pocket TTS (${lang.toUpperCase()})...';
+    pocketModelProgress = 0.0;
+    _safeNotify();
+    try {
+      await pocketModelManager.ensureModelReady(
+        lang,
+        onProgress: (status, progress) {
+          pocketModelStatus = status;
+          pocketModelProgress = progress;
+          _safeNotify();
+        },
+      );
+      pocketModelReady = {...pocketModelReady, lang: true};
+    } finally {
+      downloadingPocketLang = null;
+      _safeNotify();
+    }
+  }
+
+  Future<void> deletePocketModel(String language) async {
+    final lang = PocketModelManager.normalizeLanguage(language);
+    await pocketModelManager.deleteModel(lang);
+    pocketModelReady = {...pocketModelReady, lang: false};
+    pocketModelStatus = null;
+    pocketModelProgress = null;
+    _safeNotify();
   }
 
   bool _disposed = false;
@@ -403,7 +569,13 @@ class ReaderAppState extends ChangeNotifier {
     final latestBook = await db.getBook(book.id) ?? book;
     final existing = await db.listBatchesForBook(book.id);
     final hasAnyAudio = existing.any((b) => b.isDone);
-    if (existing.isNotEmpty && latestBook.tocEntries.isNotEmpty) {
+    final needsPageBackfill =
+        existing.length > 3 &&
+        existing.every((b) => b.pageNumber <= 1) &&
+        File(latestBook.pdfLocalPath).existsSync();
+    if (existing.isNotEmpty &&
+        latestBook.tocEntries.isNotEmpty &&
+        !needsPageBackfill) {
       return (batches: existing, tocEntries: latestBook.tocEntries);
     }
 
@@ -425,6 +597,18 @@ class ReaderAppState extends ChangeNotifier {
               previewText: b.chunks.map((c) => c.text).join(' '),
               status: 'pending',
               pageNumber: b.pageNumber,
+            ),
+          )
+          .toList();
+      await db.upsertBatches(finalBatches);
+    } else if (needsPageBackfill && manifest.batches.isNotEmpty) {
+      final pageByIdx = {
+        for (final b in manifest.batches) b.batchIndex: b.pageNumber,
+      };
+      finalBatches = existing
+          .map(
+            (b) => b.copyWith(
+              pageNumber: pageByIdx[b.batchIndex] ?? b.pageNumber,
             ),
           )
           .toList();

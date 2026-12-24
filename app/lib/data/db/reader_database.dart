@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 7;
+  static const _dbVersion = 8;
 
   Database? _db;
 
@@ -53,6 +53,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         }
         if (oldVersion < 7) {
           await _ensureBatchPageColumn(db);
+        }
+        if (oldVersion < 8) {
+          await _ensureVoiceTables(db);
         }
       },
     );
@@ -129,11 +132,61 @@ class ReaderDatabase implements OwnedRuntimeStore {
         FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       )
     ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        default_language TEXT NOT NULL DEFAULT 'es',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_samples (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        language TEXT NOT NULL,
+        wav_path TEXT NOT NULL,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE(profile_id, language),
+        FOREIGN KEY (profile_id) REFERENCES voice_profiles(id) ON DELETE CASCADE
+      )
+    ''');
   }
 
   bool _checkedProgressColumns = false;
   bool _checkedBookmarksTable = false;
   bool _checkedBatchPageColumn = false;
+  bool _checkedVoiceTables = false;
+
+  Future<void> _ensureVoiceTables(Database db) async {
+    if (_checkedVoiceTables) return;
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        default_language TEXT NOT NULL DEFAULT 'es',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_samples (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        language TEXT NOT NULL,
+        wav_path TEXT NOT NULL,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE(profile_id, language),
+        FOREIGN KEY (profile_id) REFERENCES voice_profiles(id) ON DELETE CASCADE
+      )
+    ''');
+    _checkedVoiceTables = true;
+  }
 
   Future<void> _ensureBatchPageColumn(Database db) async {
     if (_checkedBatchPageColumn) return;
@@ -560,6 +613,29 @@ class ReaderDatabase implements OwnedRuntimeStore {
         FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
       )
     ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_profiles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        default_language TEXT NOT NULL DEFAULT 'es',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS voice_samples (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        language TEXT NOT NULL,
+        wav_path TEXT NOT NULL,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE(profile_id, language),
+        FOREIGN KEY (profile_id) REFERENCES voice_profiles(id) ON DELETE CASCADE
+      )
+    ''');
   }
 
   Future<Map<String, String>> getAllPrefs() async {
@@ -578,6 +654,94 @@ class ReaderDatabase implements OwnedRuntimeStore {
       'app_prefs',
       {'key': key, 'value': value},
       conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  // --- Private on-device Voice Profiles & per-language samples ---
+
+  Future<List<VoiceProfileRecord>> listVoiceProfiles() async {
+    final db = await database;
+    await _ensureVoiceTables(db);
+    final profileRows = await db.query(
+      'voice_profiles',
+      orderBy: 'updated_at DESC',
+    );
+    final sampleRows = await db.query(
+      'voice_samples',
+      orderBy: 'created_at ASC',
+    );
+    final samplesByProfile = <String, List<VoiceSampleRecord>>{};
+    for (final row in sampleRows) {
+      final s = VoiceSampleRecord.fromMap(row);
+      samplesByProfile.putIfAbsent(s.profileId, () => []).add(s);
+    }
+    return profileRows
+        .map(
+          (r) => VoiceProfileRecord.fromMap(
+            r,
+            samples: samplesByProfile[r['id'] as String] ?? const [],
+          ),
+        )
+        .toList();
+  }
+
+  Future<VoiceProfileRecord?> getVoiceProfile(String profileId) async {
+    final all = await listVoiceProfiles();
+    for (final p in all) {
+      if (p.id == profileId) return p;
+    }
+    return null;
+  }
+
+  Future<void> upsertVoiceProfile(VoiceProfileRecord profile) async {
+    final db = await database;
+    await _ensureVoiceTables(db);
+    await db.insert(
+      'voice_profiles',
+      profile.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> upsertVoiceSample(VoiceSampleRecord sample) async {
+    final db = await database;
+    await _ensureVoiceTables(db);
+    await db.delete(
+      'voice_samples',
+      where: 'profile_id = ? AND language = ?',
+      whereArgs: [sample.profileId, sample.language],
+    );
+    await db.insert(
+      'voice_samples',
+      sample.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.update(
+      'voice_profiles',
+      {'updated_at': DateTime.now().toUtc().toIso8601String()},
+      where: 'id = ?',
+      whereArgs: [sample.profileId],
+    );
+  }
+
+  Future<void> deleteVoiceSample(String sampleId) async {
+    final db = await database;
+    await _ensureVoiceTables(db);
+    await db.delete('voice_samples', where: 'id = ?', whereArgs: [sampleId]);
+  }
+
+  Future<void> deleteVoiceProfile(String profileId) async {
+    final db = await database;
+    await _ensureVoiceTables(db);
+    await db.delete(
+      'voice_samples',
+      where: 'profile_id = ?',
+      whereArgs: [profileId],
+    );
+    await db.delete(
+      'voice_profiles',
+      where: 'id = ?',
+      whereArgs: [profileId],
     );
   }
 }

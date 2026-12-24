@@ -1,8 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reader/core/local_tts/english_phonemizer.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
+import 'package:reader/core/local_tts/wav_utils.dart';
 import 'package:reader/core/pdf/pdf_word_layout.dart';
 import 'package:reader/core/system/device_resource_monitor.dart';
 import 'package:reader/data/models/book_models.dart';
@@ -298,6 +301,124 @@ void main() {
 
       expect(match.sentenceBoxes.length, greaterThanOrEqualTo(4));
       expect(match.activeWordBox?.text, 'looked');
+    });
+  });
+
+  group('WavUtils & VoiceProfileRecord (Voice Cloning)', () {
+    test('encodes, decodes, trims silence, and peak-normalizes 16-bit PCM WAV', () {
+      const sampleRate = 24000;
+      final raw = Float32List(sampleRate * 9 ~/ 10);
+      for (var i = sampleRate * 2 ~/ 10; i < sampleRate * 7 ~/ 10; i++) {
+        raw[i] = i.isEven ? 0.4 : -0.4;
+      }
+
+      final encoded = WavUtils.encodePcm16Wav(raw, sampleRate);
+      final decoded = WavUtils.decodePcm16Wav(encoded);
+      expect(decoded.sampleRate, sampleRate);
+      expect(decoded.samples.length, raw.length);
+
+      final prepared = WavUtils.prepareReferenceAudio(decoded);
+      // 0.5s signal + 60ms leading/trailing edge padding = 0.62s
+      expect(prepared.durationSec, closeTo(0.62, 0.03));
+      var maxAmp = 0.0;
+      for (final s in prepared.samples) {
+        if (s.abs() > maxAmp) maxAmp = s.abs();
+      }
+      expect(maxAmp, closeTo(0.92, 0.03));
+    });
+
+    test('resolves exact language sample first and falls back cross-lingually', () {
+      final now = DateTime.utc(2026, 12, 24);
+      final esSample = VoiceSampleRecord(
+        id: 'p1_es',
+        profileId: 'p1',
+        language: 'es',
+        wavPath: '/tmp/es.wav',
+        durationSec: 8.5,
+        createdAt: now,
+      );
+      final enSample = VoiceSampleRecord(
+        id: 'p1_en',
+        profileId: 'p1',
+        language: 'en',
+        wavPath: '/tmp/en.wav',
+        durationSec: 9.2,
+        createdAt: now,
+      );
+
+      final bilingual = VoiceProfileRecord(
+        id: 'p1',
+        name: 'Mi Voz',
+        createdAt: now,
+        samples: [esSample, enSample],
+      );
+      expect(bilingual.resolveSampleForLanguage('es')?.id, 'p1_es');
+      expect(bilingual.resolveSampleForLanguage('en')?.id, 'p1_en');
+
+      final esOnly = VoiceProfileRecord(
+        id: 'p1',
+        name: 'Solo ES',
+        createdAt: now,
+        samples: [esSample],
+      );
+      expect(esOnly.resolveSampleForLanguage('en')?.id, 'p1_es');
+    });
+  });
+
+  group('AudioPlayerService.computeSkipTarget (Cross-Batch ±10s)', () {
+    AudioBatchRecord batchWithDur(int idx, double sec) => AudioBatchRecord(
+      bookId: 'b1',
+      batchIndex: idx,
+      chapterIndex: 0,
+      chapterTitle: 'Cap 1',
+      localAudioPath: '/tmp/b_$idx.wav',
+      durationSec: sec,
+      status: 'done',
+    );
+
+    test('+10s crosses multiple short batches seamlessly', () {
+      final batches = [
+        batchWithDur(0, 4.0),
+        batchWithDur(1, 3.5),
+        batchWithDur(2, 5.0),
+        batchWithDur(3, 6.0),
+      ];
+      final target = AudioPlayerService.computeSkipTarget(
+        currentIndex: 0,
+        currentPosition: const Duration(milliseconds: 1000),
+        currentDuration: const Duration(milliseconds: 4000),
+        loadedBatches: batches,
+        delta: const Duration(seconds: 10),
+      );
+      expect(target.index, 2);
+      expect(target.position.inMilliseconds, 3500);
+    });
+
+    test('-10s crosses backward into earlier batches and clamps at start', () {
+      final batches = [
+        batchWithDur(0, 4.0),
+        batchWithDur(1, 3.5),
+        batchWithDur(2, 5.0),
+      ];
+      final clamped = AudioPlayerService.computeSkipTarget(
+        currentIndex: 2,
+        currentPosition: const Duration(milliseconds: 2000),
+        currentDuration: const Duration(milliseconds: 5000),
+        loadedBatches: batches,
+        delta: const Duration(seconds: -10),
+      );
+      expect(clamped.index, 0);
+      expect(clamped.position, Duration.zero);
+
+      final mid = AudioPlayerService.computeSkipTarget(
+        currentIndex: 2,
+        currentPosition: const Duration(milliseconds: 4000),
+        currentDuration: const Duration(milliseconds: 5000),
+        loadedBatches: batches,
+        delta: const Duration(seconds: -10),
+      );
+      expect(mid.index, 0);
+      expect(mid.position.inMilliseconds, 1500);
     });
   });
 }

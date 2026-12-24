@@ -28,6 +28,17 @@ enum TtsEngineOption {
       VoiceOption('bm_george', 'George (Inglés UK — Masculina)'),
     ],
   ),
+  pocketLocal(
+    id: 'pocket_local',
+    label: 'Mi Voz — Pocket TTS (Offline)',
+    subtitle: 'Clona tu voz 100% en tu celular (EN y ES, sin subir audio)',
+    defaultVoiceEs: '',
+    defaultVoiceEn: '',
+    pipPackages: [],
+    isLocal: true,
+    supportsVoiceCloning: true,
+    voices: [],
+  ),
   kokoro(
     id: 'kokoro',
     label: 'Kokoro-82M (Colab GPU)',
@@ -84,6 +95,7 @@ enum TtsEngineOption {
     required this.pipPackages,
     required this.voices,
     this.isLocal = false,
+    this.supportsVoiceCloning = false,
   });
 
   final String id;
@@ -94,6 +106,7 @@ enum TtsEngineOption {
   final List<String> pipPackages;
   final List<VoiceOption> voices;
   final bool isLocal;
+  final bool supportsVoiceCloning;
 
   String normalizeVoiceId(String voice) {
     final trimmed = voice.trim();
@@ -416,6 +429,28 @@ class AudioBatchRecord {
       ? chunkTimings.map((c) => c.text).join(' ')
       : previewText;
 
+  AudioBatchRecord copyWith({
+    String? localAudioPath,
+    double? durationSec,
+    String? status,
+    String? previewText,
+    List<ChunkTiming>? chunkTimings,
+    int? pageNumber,
+  }) {
+    return AudioBatchRecord(
+      bookId: bookId,
+      batchIndex: batchIndex,
+      chapterIndex: chapterIndex,
+      chapterTitle: chapterTitle,
+      localAudioPath: localAudioPath ?? this.localAudioPath,
+      durationSec: durationSec ?? this.durationSec,
+      status: status ?? this.status,
+      previewText: previewText ?? this.previewText,
+      chunkTimings: chunkTimings ?? this.chunkTimings,
+      pageNumber: pageNumber ?? this.pageNumber,
+    );
+  }
+
   Map<String, Object?> toMap() => {
     'book_id': bookId,
     'batch_index': batchIndex,
@@ -619,6 +654,132 @@ class BookReadingMetrics {
       bookProgress: bookProg,
       currentChapter: chapter,
       chapterProgress: chapterProg,
+    );
+  }
+}
+
+/// A single local WAV recording for a [VoiceProfileRecord] in a specific
+/// language (`'es'`, `'en'`, etc.) so bilingual users get natural accents.
+class VoiceSampleRecord {
+  const VoiceSampleRecord({
+    required this.id,
+    required this.profileId,
+    required this.language,
+    required this.wavPath,
+    required this.durationSec,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String profileId;
+  final String language; // 'es' | 'en'
+  final String wavPath;
+  final double durationSec;
+  final DateTime createdAt;
+
+  Map<String, Object?> toMap() => {
+    'id': id,
+    'profile_id': profileId,
+    'language': language,
+    'wav_path': wavPath,
+    'duration_sec': durationSec,
+    'created_at': createdAt.toUtc().toIso8601String(),
+  };
+
+  factory VoiceSampleRecord.fromMap(Map<String, Object?> map) {
+    return VoiceSampleRecord(
+      id: map['id'] as String,
+      profileId: map['profile_id'] as String,
+      language: map['language'] as String? ?? 'es',
+      wavPath: map['wav_path'] as String,
+      durationSec: ((map['duration_sec'] as num?) ?? 0).toDouble(),
+      createdAt:
+          DateTime.tryParse(map['created_at'] as String? ?? '') ??
+          DateTime.now().toUtc(),
+    );
+  }
+}
+
+/// Private on-device voice profile with 1 or more per-language WAV samples.
+class VoiceProfileRecord {
+  VoiceProfileRecord({
+    required this.id,
+    required this.name,
+    this.defaultLanguage = 'es',
+    this.samples = const [],
+    required this.createdAt,
+    DateTime? updatedAt,
+  }) : updatedAt = updatedAt ?? createdAt;
+
+  final String id;
+  final String name;
+  final String defaultLanguage;
+  final List<VoiceSampleRecord> samples;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  bool get hasAnySample => samples.isNotEmpty;
+
+  /// Returns the exact sample for [language] (`'es'` or `'en'`), or `null` if
+  /// not yet recorded for that language.
+  VoiceSampleRecord? sampleForLanguage(String language) {
+    final norm = language.toLowerCase().startsWith('en') ? 'en' : 'es';
+    for (final s in samples) {
+      if (s.language.toLowerCase() == norm) return s;
+    }
+    return null;
+  }
+
+  /// Resolves the best WAV sample for [language]: exact match first, then
+  /// [defaultLanguage], then the first available sample as cross-lingual fallback.
+  VoiceSampleRecord? resolveSampleForLanguage(String language) {
+    if (samples.isEmpty) return null;
+    final norm = language.toLowerCase().startsWith('en') ? 'en' : 'es';
+    for (final s in samples) {
+      if (s.language.toLowerCase() == norm) return s;
+    }
+    for (final s in samples) {
+      if (s.language.toLowerCase() == defaultLanguage.toLowerCase()) return s;
+    }
+    return samples.first;
+  }
+
+  VoiceProfileRecord copyWith({
+    String? name,
+    String? defaultLanguage,
+    List<VoiceSampleRecord>? samples,
+    DateTime? updatedAt,
+  }) {
+    return VoiceProfileRecord(
+      id: id,
+      name: name ?? this.name,
+      defaultLanguage: defaultLanguage ?? this.defaultLanguage,
+      samples: samples ?? this.samples,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? DateTime.now().toUtc(),
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+    'id': id,
+    'name': name,
+    'default_language': defaultLanguage,
+    'created_at': createdAt.toUtc().toIso8601String(),
+    'updated_at': updatedAt.toUtc().toIso8601String(),
+  };
+
+  factory VoiceProfileRecord.fromMap(
+    Map<String, Object?> map, {
+    List<VoiceSampleRecord> samples = const [],
+  }) {
+    final now = DateTime.now().toUtc();
+    return VoiceProfileRecord(
+      id: map['id'] as String,
+      name: map['name'] as String? ?? 'Mi voz',
+      defaultLanguage: map['default_language'] as String? ?? 'es',
+      samples: samples,
+      createdAt: DateTime.tryParse(map['created_at'] as String? ?? '') ?? now,
+      updatedAt: DateTime.tryParse(map['updated_at'] as String? ?? '') ?? now,
     );
   }
 }

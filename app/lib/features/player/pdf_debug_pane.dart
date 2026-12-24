@@ -21,6 +21,7 @@ class PdfDebugPane extends StatefulWidget {
     this.activeWordIndex = 0,
     this.isFullPdfMode = false,
     this.onToggleFullPdfMode,
+    this.onTapPdfPage,
   });
 
   final String pdfPath;
@@ -32,6 +33,11 @@ class PdfDebugPane extends StatefulWidget {
   final int activeWordIndex;
   final bool isFullPdfMode;
   final VoidCallback? onToggleFullPdfMode;
+
+  /// Invoked when the user taps on the rendered PDF page. Provides the 1-based
+  /// [pageNumber] and a short window of surrounding words near the tap point
+  /// (empty if the page had no extractable text near the tap).
+  final void Function(int pageNumber, List<String> contextWords)? onTapPdfPage;
 
   @override
   State<PdfDebugPane> createState() => _PdfDebugPaneState();
@@ -67,6 +73,11 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
       unawaited(_loadPageCountAndRender());
     } else if (oldWidget.syncedPageNumber != widget.syncedPageNumber) {
       // Auto-sync back to the newly active batch's PDF page.
+      _manualPageOverride = null;
+      unawaited(_renderCurrentPage());
+    } else if (oldWidget.activeBatchIndex != widget.activeBatchIndex &&
+        _manualPageOverride != null) {
+      // Playback moved to another batch on the synced page; drop stale override.
       _manualPageOverride = null;
       unawaited(_renderCurrentPage());
     }
@@ -131,6 +142,64 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
     if (_pageCount > 0 && next > _pageCount) return;
     setState(() => _manualPageOverride = next);
     unawaited(_renderCurrentPage());
+  }
+
+  void _handlePageTap(Offset localPos, Size renderSize) {
+    final callback = widget.onTapPdfPage;
+    if (callback == null || renderSize.width <= 0 || renderSize.height <= 0) {
+      return;
+    }
+    final normX = (localPos.dx / renderSize.width).clamp(0.0, 1.0);
+    final normY = (localPos.dy / renderSize.height).clamp(0.0, 1.0);
+    final words = _wordLayout?.words ?? const <PdfWordBox>[];
+    if (words.isEmpty) {
+      callback(_effectivePageNumber, const []);
+      return;
+    }
+
+    var bestIdx = -1;
+    var bestScore = double.infinity;
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      final insideX =
+          normX >= w.normLeft - 0.01 &&
+          normX <= w.normLeft + w.normWidth + 0.01;
+      final insideY =
+          normY >= w.normTop - 0.012 &&
+          normY <= w.normTop + w.normHeight + 0.012;
+      if (insideX && insideY) {
+        bestIdx = i;
+        bestScore = 0.0;
+        break;
+      }
+      final cx = w.normLeft + w.normWidth / 2;
+      final cy = w.normTop + w.normHeight / 2;
+      // Weight vertical distance higher so tapping a line prefers words on that
+      // exact line rather than lines above/below.
+      final dy = (cy - normY).abs() * 3.0;
+      final dx = (cx - normX).abs();
+      final dist = dx + dy;
+      if (dist < bestScore) {
+        bestScore = dist;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx < 0) {
+      callback(_effectivePageNumber, const []);
+      return;
+    }
+
+    final start = (bestIdx - 2).clamp(0, words.length - 1);
+    final end = (bestIdx + 5).clamp(start + 1, words.length);
+    final contextWords = [
+      for (var i = start; i < end; i++) words[i].text,
+    ];
+    // Clear manual override since tapping the page will jump audio here.
+    if (_manualPageOverride != null) {
+      setState(() => _manualPageOverride = null);
+    }
+    callback(_effectivePageNumber, contextWords);
   }
 
   @override
@@ -257,29 +326,54 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
                         child: Center(
                           child: AspectRatio(
                             aspectRatio: _wordLayout?.aspectRatio ?? (8.5 / 11),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Image.memory(
-                                  _pageBytes!,
-                                  fit: BoxFit.fill,
-                                  gaplessPlayback: true,
-                                ),
-                                if (karaokeMatch.sentenceBoxes.isNotEmpty ||
-                                    karaokeMatch.activeWordBox != null)
-                                  CustomPaint(
-                                    key: const ValueKey('pdf_karaoke_overlay'),
-                                    painter: _PdfKaraokeOverlayPainter(
-                                      sentenceBoxes: karaokeMatch.sentenceBoxes,
-                                      activeWordBox: karaokeMatch.activeWordBox,
-                                      sentenceColor:
-                                          const Color(0xFFFFD54F).withAlpha(65),
-                                      activeWordColor:
-                                          const Color(0xFFFFB300).withAlpha(140),
-                                      underlineColor: const Color(0xFFE65100),
-                                    ),
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final renderSize = Size(
+                                  constraints.maxWidth,
+                                  constraints.maxHeight,
+                                );
+                                return GestureDetector(
+                                  key: const ValueKey('pdf_tap_surface'),
+                                  behavior: HitTestBehavior.opaque,
+                                  onTapUp: (details) => _handlePageTap(
+                                    details.localPosition,
+                                    renderSize,
                                   ),
-                              ],
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      Image.memory(
+                                        _pageBytes!,
+                                        fit: BoxFit.fill,
+                                        gaplessPlayback: true,
+                                      ),
+                                      if (karaokeMatch
+                                              .sentenceBoxes.isNotEmpty ||
+                                          karaokeMatch.activeWordBox != null)
+                                        CustomPaint(
+                                          key: const ValueKey(
+                                            'pdf_karaoke_overlay',
+                                          ),
+                                          painter: _PdfKaraokeOverlayPainter(
+                                            sentenceBoxes:
+                                                karaokeMatch.sentenceBoxes,
+                                            activeWordBox:
+                                                karaokeMatch.activeWordBox,
+                                            sentenceColor: const Color(
+                                              0xFFFFD54F,
+                                            ).withAlpha(65),
+                                            activeWordColor: const Color(
+                                              0xFFFFB300,
+                                            ).withAlpha(140),
+                                            underlineColor: const Color(
+                                              0xFFE65100,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              },
                             ),
                           ),
                         ),
@@ -361,7 +455,11 @@ class _PdfKaraokeOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _PdfKaraokeOverlayPainter oldDelegate) {
-    return oldDelegate.activeWordBox != activeWordBox ||
-        oldDelegate.sentenceBoxes.length != sentenceBoxes.length;
+    if (oldDelegate.activeWordBox != activeWordBox) return true;
+    if (oldDelegate.sentenceBoxes.length != sentenceBoxes.length) return true;
+    for (var i = 0; i < sentenceBoxes.length; i++) {
+      if (oldDelegate.sentenceBoxes[i] != sentenceBoxes[i]) return true;
+    }
+    return false;
   }
 }

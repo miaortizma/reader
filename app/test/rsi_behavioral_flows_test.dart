@@ -9,7 +9,9 @@ import 'package:reader/core/pdf/native_pdf_page_renderer.dart';
 import 'package:reader/core/pdf/pdf_word_layout.dart';
 import 'package:reader/data/db/reader_database.dart';
 import 'package:reader/data/models/book_models.dart';
+import 'package:reader/features/player/pdf_debug_pane.dart';
 import 'package:reader/features/player/player_screen.dart';
+import 'package:reader/features/settings/settings_screen.dart';
 import 'package:reader/main.dart';
 import 'package:reader/services/audio_player_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -1441,6 +1443,135 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 20));
           appState.dispose();
         });
+      },
+    );
+
+    testWidgets(
+      'Flow 12: voice cloning SQLite DB v8 persistence (ES + EN) and Settings Mi Voz card render',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final now = DateTime.utc(2026, 12, 24);
+
+          final profile = VoiceProfileRecord(
+            id: 'voice-1',
+            name: 'Mi Voz Natural',
+            defaultLanguage: 'es',
+            createdAt: now,
+          );
+          await db.upsertVoiceProfile(profile);
+          await db.upsertVoiceSample(
+            VoiceSampleRecord(
+              id: 'voice-1_es',
+              profileId: 'voice-1',
+              language: 'es',
+              wavPath: '/tmp/voice_es.wav',
+              durationSec: 9.4,
+              createdAt: now,
+            ),
+          );
+          await db.upsertVoiceSample(
+            VoiceSampleRecord(
+              id: 'voice-1_en',
+              profileId: 'voice-1',
+              language: 'en',
+              wavPath: '/tmp/voice_en.wav',
+              durationSec: 8.8,
+              createdAt: now,
+            ),
+          );
+
+          final loaded = await db.listVoiceProfiles();
+          expect(loaded.length, 1);
+          expect(loaded.first.name, 'Mi Voz Natural');
+          expect(loaded.first.samples.length, 2);
+          expect(loaded.first.sampleForLanguage('es')?.durationSec, 9.4);
+          expect(loaded.first.sampleForLanguage('en')?.durationSec, 8.8);
+
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: AudioPlayerService(db: db, player: fakePlayer),
+          );
+          appState.voiceProfiles = loaded;
+
+          await tester.pumpWidget(
+            MaterialApp(home: SettingsScreen(appState: appState)),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Mi Voz (Clonación Offline)'), findsOneWidget);
+          expect(find.textContaining('Mi Voz Natural'), findsOneWidget);
+          expect(find.text('Gestionar mis voces'), findsOneWidget);
+
+          await db.deleteVoiceProfile('voice-1');
+          expect(await db.listVoiceProfiles(), isEmpty);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 13: PdfDebugPane tap-to-jump extracts tapped word context and auto-advances pages',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeRenderer = _FakePdfPageRenderer();
+        final fakeExtractor = _FakePdfWordLayoutExtractor();
+        int? tappedPage;
+        List<String> tappedWords = const [];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: PdfDebugPane(
+                pdfPath: '/tmp/sample.pdf',
+                syncedPageNumber: 1,
+                activeBatchIndex: 0,
+                renderer: fakeRenderer,
+                wordLayoutExtractor: fakeExtractor,
+                onTapPdfPage: (page, words) {
+                  tappedPage = page;
+                  tappedWords = words;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('PDF Pág. 1/5'), findsOneWidget);
+
+        final tapSurface = find.byKey(const ValueKey('pdf_tap_surface'));
+        expect(tapSurface, findsOneWidget);
+        await tester.tap(tapSurface);
+        await tester.pumpAndSettle();
+
+        expect(tappedPage, 1);
+        expect(tappedWords, isNotEmpty);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: PdfDebugPane(
+                pdfPath: '/tmp/sample.pdf',
+                syncedPageNumber: 2,
+                activeBatchIndex: 5,
+                renderer: fakeRenderer,
+                wordLayoutExtractor: fakeExtractor,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('PDF Pág. 2/5'), findsOneWidget);
       },
     );
   });

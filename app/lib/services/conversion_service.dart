@@ -14,6 +14,8 @@ import '../core/colab/runtime_manager.dart';
 import '../core/local_tts/kokoro_model_manager.dart';
 import '../core/local_tts/local_kokoro_tts_service.dart';
 import '../core/local_tts/local_pdf_processor.dart';
+import '../core/local_tts/local_pocket_tts_service.dart';
+import '../core/local_tts/pocket_model_manager.dart';
 import '../data/db/reader_database.dart';
 import '../data/models/book_models.dart';
 
@@ -47,11 +49,15 @@ class ConversionService {
     required this._runtimeManager,
     KokoroModelManager? kokoroModelManager,
     LocalKokoroTtsService? localKokoroService,
+    PocketModelManager? pocketModelManager,
+    LocalPocketTtsService? localPocketService,
     Future<String> Function(String assetPath)? assetLoader,
     Future<Directory> Function()? docsDirProvider,
   }) : _mcp = mcpClient,
        _kokoroModelManager = kokoroModelManager ?? KokoroModelManager(),
        _localKokoroService = localKokoroService ?? LocalKokoroTtsService(),
+       _pocketModelManager = pocketModelManager ?? PocketModelManager(),
+       _localPocketService = localPocketService ?? LocalPocketTtsService(),
        _assetLoader = assetLoader ?? rootBundle.loadString,
        _docsDirProvider = docsDirProvider ?? getApplicationDocumentsDirectory;
 
@@ -60,6 +66,8 @@ class ConversionService {
   final ColabRuntimeManager _runtimeManager;
   final KokoroModelManager _kokoroModelManager;
   final LocalKokoroTtsService _localKokoroService;
+  final PocketModelManager _pocketModelManager;
+  final LocalPocketTtsService _localPocketService;
   final Future<String> Function(String assetPath) _assetLoader;
   final Future<Directory> Function() _docsDirProvider;
 
@@ -396,19 +404,47 @@ tts_runner.synthesize_batch(
     TtsEngineOption engineOption, {
     int startFromBatchIndex = 0,
   }) async {
+    final isPocket = engineOption == TtsEngineOption.pocketLocal;
     var currentBook = book.copyWith(
       status: BookStatus.preparing,
       clearError: true,
     );
     await _db.updateBookMetadataPreservingCheckpoint(currentBook);
-    _emit(currentBook, 'Verificando modelo local Kokoro-82M INT8...');
+    _emit(
+      currentBook,
+      isPocket
+          ? 'Preparando clonación de voz offline (Pocket TTS)...'
+          : 'Verificando modelo local Kokoro-82M INT8...',
+    );
 
     try {
       await _safeEnableWakelock();
 
-      final modelPaths = await _kokoroModelManager.ensureModelReady(
-        onProgress: (status, _) => _emit(currentBook, status),
-      );
+      KokoroModelPaths? kokoroPaths;
+      PocketModelPaths? pocketPaths;
+      VoiceProfileRecord? voiceProfile;
+      VoiceSampleRecord? voiceSample;
+
+      if (isPocket) {
+        if (currentBook.voice.isNotEmpty) {
+          voiceProfile = await _db.getVoiceProfile(currentBook.voice);
+        }
+        if (voiceProfile == null) {
+          final profiles = await _db.listVoiceProfiles();
+          if (profiles.isNotEmpty) {
+            voiceProfile = profiles.first;
+          }
+        }
+        if (voiceProfile == null || !voiceProfile.hasAnySample) {
+          throw StateError(
+            'No hay una voz clonada configurada. Graba o importa tu voz en Ajustes → Mi Voz (Clonación Offline).',
+          );
+        }
+      } else {
+        kokoroPaths = await _kokoroModelManager.ensureModelReady(
+          onProgress: (status, _) => _emit(currentBook, status),
+        );
+      }
 
       _emit(currentBook, 'Extrayendo texto del PDF localmente...');
       final manifest = await LocalPdfProcessor.preparePdfFile(
@@ -417,9 +453,25 @@ tts_runner.synthesize_batch(
       );
 
       final detectedLang = manifest.language;
-      final resolvedVoice = currentBook.voice.isNotEmpty
-          ? currentBook.voice
-          : engineOption.defaultVoiceFor(detectedLang);
+      late final String resolvedVoice;
+
+      if (isPocket) {
+        resolvedVoice = voiceProfile!.id;
+        voiceSample = voiceProfile.resolveSampleForLanguage(detectedLang);
+        if (voiceSample == null || !File(voiceSample.wavPath).existsSync()) {
+          throw StateError(
+            'El audio de referencia para "${voiceProfile.name}" no existe. Vuelve a grabar tu voz en Ajustes → Mi Voz.',
+          );
+        }
+        pocketPaths = await _pocketModelManager.ensureModelReady(
+          detectedLang,
+          onProgress: (status, _) => _emit(currentBook, status),
+        );
+      } else {
+        resolvedVoice = currentBook.voice.isNotEmpty
+            ? currentBook.voice
+            : engineOption.defaultVoiceFor(detectedLang);
+      }
 
       final existingBatches = await _db.listBatchesForBook(currentBook.id);
       final existingByIndex = {
@@ -505,13 +557,20 @@ tts_runner.synthesize_batch(
             'batch_${localBatch.batchIndex.toString().padLeft(4, '0')}.wav';
         final outWavPath = p.join(localAudioDir.path, fileName);
 
-        final result = await _localKokoroService.synthesizeBatch(
-          modelPaths: modelPaths,
-          chunkTexts: localBatch.chunks.map((c) => c.text).toList(),
-          language: detectedLang,
-          voice: resolvedVoice,
-          outputWavPath: outWavPath,
-        );
+        final result = isPocket
+            ? await _localPocketService.synthesizeBatch(
+                modelPaths: pocketPaths!,
+                chunkTexts: localBatch.chunks.map((c) => c.text).toList(),
+                referenceWavPath: voiceSample!.wavPath,
+                outputWavPath: outWavPath,
+              )
+            : await _localKokoroService.synthesizeBatch(
+                modelPaths: kokoroPaths!,
+                chunkTexts: localBatch.chunks.map((c) => c.text).toList(),
+                language: detectedLang,
+                voice: resolvedVoice,
+                outputWavPath: outWavPath,
+              );
 
         final timings = result.chunkTimings
             .map(ChunkTiming.fromJson)
@@ -635,6 +694,7 @@ print("<<<READER_JSON_END>>>")
 
   void dispose() {
     _localKokoroService.dispose();
+    _localPocketService.dispose();
     _progressController.close();
   }
 }

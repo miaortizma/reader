@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
 import '../../core/auth/colab_auth_service.dart';
+import 'voice_profiles_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.appState});
@@ -326,6 +327,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
               const SizedBox(height: 12),
+              _buildVoiceCloningCard(context, colorScheme),
+              const SizedBox(height: 12),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -586,6 +589,156 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildVoiceCloningCard(BuildContext context, ColorScheme colorScheme) {
+    final profiles = widget.appState.voiceProfiles;
+    final esReady = widget.appState.pocketModelReady['es'] ?? false;
+    final enReady = widget.appState.pocketModelReady['en'] ?? false;
+    final downloadingLang = widget.appState.downloadingPocketLang;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.record_voice_over_outlined,
+                  color: profiles.isNotEmpty
+                      ? colorScheme.primary
+                      : colorScheme.outline,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Mi Voz (Clonación Offline)',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              profiles.isEmpty
+                  ? 'Graba 10 segundos de tu voz o importa un archivo WAV. Nunca sale de tu teléfono y funciona 100% offline con Pocket TTS (ES/EN).'
+                  : '${profiles.length} perfil(es) guardado(s) localmente: ${profiles.map((p) => p.name).join(', ')}.',
+            ),
+            if (downloadingLang != null) ...[
+              const SizedBox(height: 12),
+              LinearProgressIndicator(
+                value: widget.appState.pocketModelProgress,
+              ),
+              if (widget.appState.pocketModelStatus != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  widget.appState.pocketModelStatus!,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ],
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            VoiceProfilesScreen(appState: widget.appState),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.mic_none),
+                  label: Text(
+                    profiles.isEmpty ? 'Grabar mi voz' : 'Gestionar mis voces',
+                  ),
+                ),
+                _buildPocketPackButton(
+                  context: context,
+                  lang: 'es',
+                  label: 'Pack ES',
+                  ready: esReady,
+                  downloadingLang: downloadingLang,
+                ),
+                _buildPocketPackButton(
+                  context: context,
+                  lang: 'en',
+                  label: 'Pack EN',
+                  ready: enReady,
+                  downloadingLang: downloadingLang,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPocketPackButton({
+    required BuildContext context,
+    required String lang,
+    required String label,
+    required bool ready,
+    required String? downloadingLang,
+  }) {
+    final busy = downloadingLang != null;
+    if (!ready) {
+      return OutlinedButton.icon(
+        onPressed: busy
+            ? null
+            : () async {
+                try {
+                  await widget.appState.downloadPocketModel(lang);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Modelo Pocket TTS (${lang.toUpperCase()}) listo.',
+                          ),
+                        ),
+                      );
+                  }
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text('Error descargando $label: $e'),
+                        ),
+                      );
+                  }
+                }
+              },
+        icon: const Icon(Icons.download, size: 18),
+        label: Text(label),
+      );
+    }
+
+    return OutlinedButton.icon(
+      onPressed: busy
+          ? null
+          : () async {
+              await widget.appState.deletePocketModel(lang);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context)
+                  ..clearSnackBars()
+                  ..showSnackBar(
+                    SnackBar(content: Text('$label eliminado.')),
+                  );
+              }
+            },
+      icon: const Icon(Icons.check_circle_outline, size: 18),
+      label: Text('$label ✓'),
     );
   }
 }

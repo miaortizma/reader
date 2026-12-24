@@ -194,26 +194,104 @@ class AudioPlayerService {
       await _persistCheckpoint(_player.position);
     } else {
       // Smart resume rewind: if paused for > 5 minutes, step back 2 seconds so
-      // the listener immediately regains sentence context.
+      // the listener immediately regains sentence context (crossing batches if needed).
       if (_pausedAt != null &&
           DateTime.now().difference(_pausedAt!) >= const Duration(minutes: 5)) {
-        final rewound = _player.position - const Duration(seconds: 2);
-        await _player.seek(rewound < Duration.zero ? Duration.zero : rewound);
+        await skipBy(const Duration(seconds: -2));
       }
       _pausedAt = null;
       await _player.play();
     }
   }
 
-  Future<void> skipBy(Duration delta) async {
-    final target = _player.position + delta;
-    final maxDur = _player.duration ?? Duration.zero;
-    final clamped = target < Duration.zero
-        ? Duration.zero
-        : (maxDur > Duration.zero && target > maxDur ? maxDur : target);
-    await _player.seek(clamped);
-    await _persistCheckpoint(clamped);
+  /// Pure helper that computes the target `(playlistIndex, position)` when
+  /// skipping forward or backward by [delta] across multiple loaded batches.
+  static ({int index, Duration position}) computeSkipTarget({
+    required int currentIndex,
+    required Duration currentPosition,
+    required Duration? currentDuration,
+    required List<AudioBatchRecord> loadedBatches,
+    required Duration delta,
+  }) {
+    if (loadedBatches.isEmpty) {
+      final fallback = currentPosition + delta;
+      return (
+        index: 0,
+        position: fallback < Duration.zero ? Duration.zero : fallback,
+      );
+    }
+
+    Duration batchDurationMs(int idx) {
+      if (idx == currentIndex &&
+          currentDuration != null &&
+          currentDuration > Duration.zero) {
+        return currentDuration;
+      }
+      final sec = loadedBatches[idx].durationSec;
+      return Duration(milliseconds: (sec * 1000).round().clamp(100, 3600000));
+    }
+
+    var idx = currentIndex.clamp(0, loadedBatches.length - 1);
+    var posMs = currentPosition.inMilliseconds;
+    var remainingMs = delta.inMilliseconds;
+
+    if (remainingMs >= 0) {
+      while (remainingMs > 0) {
+        final durMs = batchDurationMs(idx).inMilliseconds;
+        final room = (durMs - posMs).clamp(0, durMs);
+        if (remainingMs <= room || idx >= loadedBatches.length - 1) {
+          posMs = (posMs + remainingMs).clamp(0, durMs);
+          break;
+        }
+        remainingMs -= room;
+        idx++;
+        posMs = 0;
+      }
+    } else {
+      var backMs = -remainingMs;
+      while (backMs > 0) {
+        if (backMs <= posMs || idx <= 0) {
+          posMs = (posMs - backMs).clamp(0, posMs);
+          break;
+        }
+        backMs -= posMs;
+        idx--;
+        posMs = batchDurationMs(idx).inMilliseconds;
+      }
+    }
+
+    return (index: idx, position: Duration(milliseconds: posMs));
   }
+
+  Future<void> skipBy(Duration delta) => _serialized(() async {
+    if (_loadedBatches.isEmpty) {
+      final target = _player.position + delta;
+      final clamped = target < Duration.zero ? Duration.zero : target;
+      await _player.seek(clamped);
+      await _persistCheckpoint(clamped);
+      return;
+    }
+
+    final currentIdx = (_player.currentIndex ?? 0).clamp(
+      0,
+      _loadedBatches.length - 1,
+    );
+    final target = computeSkipTarget(
+      currentIndex: currentIdx,
+      currentPosition: _player.position,
+      currentDuration: _player.duration,
+      loadedBatches: _loadedBatches,
+      delta: delta,
+    );
+
+    if (target.index != currentIdx) {
+      await _player.seek(target.position, index: target.index);
+      await _persistCheckpoint(target.position, forcedIndex: target.index);
+    } else {
+      await _player.seek(target.position);
+      await _persistCheckpoint(target.position, forcedIndex: currentIdx);
+    }
+  });
 
   Future<void> seekToBatch(
     int index, {
