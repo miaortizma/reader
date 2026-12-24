@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
@@ -608,9 +610,11 @@ class _EditBookSettingsSheetState extends State<_EditBookSettingsSheet> {
       if (!mounted) return;
       Navigator.of(context).pop();
       if (startAfter) {
-        widget.appState.startConversion(updated).catchError((Object e) {
-          debugPrint('Conversion error: $e');
-        });
+        unawaited(
+          widget.appState.startConversion(updated).catchError((Object e) {
+            debugPrint('Conversion error: $e');
+          }),
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);

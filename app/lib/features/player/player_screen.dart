@@ -700,7 +700,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           playableIdx,
           position: Duration(milliseconds: seekPositionMs),
         );
-        widget.appState.playerService.player.play();
+        unawaited(widget.appState.playerService.player.play());
       }
       return;
     }
@@ -729,15 +729,17 @@ class _PlayerScreenState extends State<PlayerScreen>
       (b) => b.id == widget.book.id,
       orElse: () => widget.book,
     );
-    widget.appState
-        .startConversion(latestBook, startFromBatchIndex: batch.batchIndex)
-        .catchError((Object e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context)
-              ..clearSnackBars()
-              ..showSnackBar(SnackBar(content: Text('Error: $e')));
-          }
-        });
+    unawaited(
+      widget.appState
+          .startConversion(latestBook, startFromBatchIndex: batch.batchIndex)
+          .catchError((Object e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context)
+                ..clearSnackBars()
+                ..showSnackBar(SnackBar(content: Text('Error: $e')));
+            }
+          }),
+    );
   }
 
   String _formatDuration(Duration d) {

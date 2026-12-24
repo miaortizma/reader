@@ -1,30 +1,29 @@
-# Reader — PDF a Audiolibro con GPUs de Google Colab (MCP)
+# Reader — Offline PDF Audiobook Reader
 
-Aplicación **Flutter para Android (APK directo, sin Play Store)** que convierte PDFs en audiolibros offline utilizando las GPUs de tu propia cuenta de Google Colab a través del **Google Colab MCP Endpoint** (`https://colaboratory.googleapis.com/mcp`) y su API HTTP de transferencia (`ConnectionInfo`).
+**Offline-first Flutter Android app** that converts PDFs into synchronized karaoke audiobooks directly on your phone — zero backend, zero login, 100% private.
 
-## Arquitectura (Zero-Backend)
-* **Cliente Flutter (Android `minSdk 24+`):** Orquesta el ciclo de vida de la GPU vía JSON-RPC/SSE contra `colaboratory.googleapis.com/mcp`, sube el PDF en chunks de 6 MB vía `ConnectionInfo` (`PUT /api/contents/content/...`), descarga cada lote `.ogg` (Opus) apenas está listo y lo reproduce offline con `just_audio` + `audio_session`.
-* **Worker Python en Colab (`app/assets/colab_worker/`):**
-  * `pdf_prepare.py`: Extracción con PyMuPDF (`fitz`), limpieza de encabezados/pies de página y saltos con guión, detección de PDFs escaneados (`SCANNED_PDF_DETECTED`), tabla de contenidos y segmentación en lotes TTS.
-  * `tts_runner.py`: Motores intercambiables (**Qwen3-TTS**, **Kokoro-82M**, **Chatterbox Multilingual**) + normalización `-16 LUFS` y codificación Ogg Opus con FFmpeg.
-* **Protección de runtimes:** Reader solo reutiliza y apaga runtimes creados por la propia app (registrados en SQLite), nunca toca tus notebooks abiertos en Colab web.
+## Core Features (`v0.5.0`)
+- **On-Device Offline TTS (`sherpa_onnx` + Kokoro-82M INT8):** Sentence-level streaming in a persistent warm `Isolate` with custom Spanish & English phonemizers and PDF kerning/contraction healing.
+- **Interactive Navigation & Karaoke:** Automatic PDF bookmark/heading TOC parser, bidirectional infinite-scroll karaoke with `RenderBox` viewport alignment, weighted word highlighting, Portrait Focus Mode, and full-height Landscape side-rail layout.
+- **Unified Bookmarks & Reading Progress:** Single `bookmarks` SQLite table (`auto_furthest` + `manual`), chapter + total book `%` on Library cards and the non-fullscreen reader bar, `Marcadores` tab, smart 2s resume rewind, and `Estadísticas técnicas` (Stats for nerds).
+- **Persistent App-Wide Themes:** Light, Sepia, Dark, and AMOLED persisted in SQLite alongside font size (`16–28 pt`) and Serif/Sans-serif toggle.
+- **Optional Google Colab GPU Backend:** Available in Settings for cloud GPU synthesis (`app/assets/colab_worker/`).
 
-## Inicio rápido en tu PC (Hot Reload en Android)
-1. Configura tu proyecto gratuito de GCP y OAuth siguiendo [`docs/SETUP_COLAB_OAUTH.md`](docs/SETUP_COLAB_OAUTH.md).
-2. Conecta tu Android por USB o Depuración inalámbrica (ADB) y ejecuta:
-   ```bash
-   ./scripts/deploy_adb.sh dev
-   ```
-3. Para dejar instalada la versión release (APK sin Play Store):
-   ```bash
-   ./scripts/deploy_adb.sh release
-   ```
+## Local Quality Gate & Visual Previews
+```powershell
+# Static analysis (strict) + unit, widget, integration & architecture guardrail tests
+powershell -ExecutionPolicy Bypass -File scripts/verify.ps1
 
-## Pruebas automatizadas
-```bash
-# Pruebas Dart / Flutter
-cd app && flutter analyze && flutter test
+# Render Light, Sepia, Dark & AMOLED PNG previews in ~4s (outputs to build/theme_previews/)
+powershell -ExecutionPolicy Bypass -File scripts/render_theme_previews.ps1
 
-# Pruebas de los workers Python
-python3 -m unittest discover -s tests -v
+# Python worker unit tests
+python -m unittest discover -s tests -v
 ```
+
+## Documentation & Engineering Standards
+- Agent onboarding & repo guardrails: [`AGENTS.md`](AGENTS.md)
+- Live release status & backlog: [`docs/STATUS.md`](docs/STATUS.md)
+- Architecture Decision Records: [`docs/adr/`](docs/adr/)
+- Feature specifications (Spec-Driven Development): [`docs/specs/`](docs/specs/)
+- Product benchmarks & roadmap: [`docs/product/`](docs/product/)

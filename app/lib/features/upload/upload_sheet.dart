@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -69,9 +70,11 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
 
       if (_startImmediately) {
         // Run asynchronously so the sheet closes immediately and Library shows live progress.
-        widget.appState.startConversion(book).catchError((Object e) {
-          debugPrint('Conversion error: $e');
-        });
+        unawaited(
+          widget.appState.startConversion(book).catchError((Object e) {
+            debugPrint('Conversion error: $e');
+          }),
+        );
       }
     } finally {
       if (mounted) setState(() => _submitting = false);

@@ -1,0 +1,15 @@
+# Reader — Project Status
+
+**Current Release:** `v0.5.0` (installed on Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
+**Primary Platform:** Android (`arm64-v8a`, `minSdk 24`, offline-first Flutter)
+
+## Shipped Capabilities (`v0.5.0`)
+- **100% Offline Local TTS:** `sherpa_onnx 2.0.4` running Kokoro-82M INT8 in a persistent warm `Isolate` (sentence-level streaming, Spanish + English hybrid phonemizers, kerning/contraction PDF text healing).
+- **Interactive Navigation & Karaoke:** PDF bookmark/heading TOC parser, bidirectional infinite-scroll karaoke with `RenderBox` viewport alignment, weighted word highlighting, Portrait Focus Mode, and full-height Landscape side-rail layout.
+- **Unified Bookmarks & Reading Progress:** Single `bookmarks` SQLite table (`auto_furthest` + `manual`), `BookReadingMetrics` (chapter % + total book %), non-fullscreen chapter progress bar, `Marcadores` tab, smart 2s resume rewind, and `Estadísticas técnicas` (Stats for nerds) in Library menu.
+- **App-Wide Persistent Themes:** Light, Sepia, Dark, and AMOLED persisted in SQLite (`app_prefs`) alongside font size (`16–28 pt`) and Serif/Sans-serif toggle.
+- **Verification Harness:** Strict `analysis_options.yaml`, `architecture_guardrails_test.dart`, 44+ unit/widget/integration tests, reproducible 4-theme PNG preview renderer (`scripts/render_theme_previews.ps1`), and headless Android 14 emulator smoke test in CI.
+
+## Active Backlog
+1. **Spec `001-voice-cloning`** (`docs/specs/001-voice-cloning/spec.md`): On-device voice cloning via Pocket TTS (`OfflineTtsPocketModelConfig`), `voice_profiles` + per-language `voice_samples`, and `OnDeviceModelRegistry`. Next step: verify Spanish ONNX bundle compatibility with `sherpa_onnx`.
+2. **Play Store Readiness:** Privacy policy, Play Store listing assets, and `TWO_WEEK_PLAYSTORE_PLAN.md` milestones.

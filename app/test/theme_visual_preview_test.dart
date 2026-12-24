@@ -366,7 +366,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 80));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 120));
-          fakePlayer.seek(const Duration(milliseconds: 2200), index: 1);
+          await fakePlayer.seek(const Duration(milliseconds: 2200), index: 1);
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 120));
           await _captureBoundaryToPng(

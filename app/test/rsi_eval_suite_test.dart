@@ -21,7 +21,7 @@ void main() {
         ('I n 1967, A nd I am reading A book.', 'In 1967, And I am reading A book.'),
         ('See Appendix B and C for details.', 'See Appendix B and C for details.'),
         ("That' s why it’ s true, don’ t worry, you’ re fine.", "That's why it's true, don't worry, you're fine."),
-        ("I’ m sure we’ ve seen he’ ll know humanity’ s fate.", "I'm sure we've seen he'll know humanity's fate."),
+        ('I’ m sure we’ ve seen he’ ll know humanity’ s fate.', "I'm sure we've seen he'll know humanity's fate."),
       ];
 
       for (final (input, expected) in cases) {

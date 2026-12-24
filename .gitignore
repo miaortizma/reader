@@ -5,6 +5,13 @@
 *.p12
 .env
 .env.*
+scripts/run_dev.ps1
+
+# Build & generated artifacts
+build/
+app/build/
+app/android/.kotlin/
+app/android/.gradle/
 
 # Python caches
 __pycache__/
