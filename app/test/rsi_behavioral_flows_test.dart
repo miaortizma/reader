@@ -724,7 +724,10 @@ void main() {
               home: PlayerScreen(appState: appState, book: book),
             ),
           );
-          await Future<void>.delayed(const Duration(milliseconds: 40));
+          for (var i = 0; i < 40 && find.byType(CustomScrollView).evaluate().isEmpty; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await tester.pump();
+          }
           await tester.pumpAndSettle();
 
           // In landscape reader mode, AppBar is hidden so the full vertical height
@@ -1194,7 +1197,10 @@ void main() {
 
           // Toggle 1-tap manual bookmark in AppBar.
           await tester.tap(find.byIcon(Icons.bookmark_border));
-          await Future<void>.delayed(const Duration(milliseconds: 40));
+          for (var i = 0; i < 40 && find.byIcon(Icons.bookmark).evaluate().isEmpty; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await tester.pump();
+          }
           await tester.pumpAndSettle();
           expect(find.byIcon(Icons.bookmark), findsOneWidget);
 

@@ -96,7 +96,7 @@ class LocalPdfProcessor {
   /// Persisted per batch in SQLite (`audio_batches.slicing_version`) so the app
   /// can detect chapters sliced by an older algorithm and surgically reprocess
   /// only that chapter without touching the rest of the book.
-  static const String slicingVersion = 'v2-abbrev-quotes-pagebridge';
+  static const String slicingVersion = 'v3-cohesive-punctuation';
 
   static const Set<String> _nonTerminalAbbreviations = {
     'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'sra', 'srta', 'st', 'jr',
@@ -954,6 +954,12 @@ class LocalPdfProcessor {
     return sentences;
   }
 
+  /// Cohesion-maximizing, anti-leftover, punctuation-aware chunker
+  /// (`v3-cohesive-punctuation`).
+  ///
+  /// Uses exact per-paragraph dynamic programming over sentence units so every
+  /// chunk ends on strong punctuation whenever possible, avoids tiny leftover
+  /// orphan stubs, and balances chunk lengths cleanly within [maxChars].
   static List<String> splitIntoTtsChunks(
     String text, {
     int maxChars = 320,
@@ -965,86 +971,194 @@ class LocalPdfProcessor {
     for (final paragraph in text.split('\n\n')) {
       final para = paragraph.trim();
       if (para.isEmpty) continue;
-      final sentences = splitIntoSentences(para);
-      var current = '';
+      final rawSentences = splitIntoSentences(para);
+      if (rawSentences.isEmpty) continue;
 
-      for (final rawSentence in sentences) {
-        final sentence = rawSentence.trim();
-        if (sentence.isEmpty) continue;
-
-        if (sentence.length > maxChars) {
-          if (current.isNotEmpty) {
-            chunks.add(current);
-            current = '';
-          }
-          chunks.addAll(_splitLongSentence(sentence, maxChars));
-          continue;
-        }
-
-        if (current.isEmpty) {
-          current = sentence;
-        } else if (current.length + 1 + sentence.length <= maxChars) {
-          current = '$current $sentence';
+      // Expand any sentence exceeding maxChars using punctuation-ranked
+      // balanced clause splitting (never chopping mid-word).
+      final units = <String>[];
+      for (final raw in rawSentences) {
+        final s = raw.trim();
+        if (s.isEmpty) continue;
+        if (s.length > maxChars) {
+          units.addAll(_splitLongSentence(s, maxChars, minChars: minChars));
         } else {
-          chunks.add(current);
-          current = sentence;
+          units.add(s);
         }
       }
+      if (units.isEmpty) continue;
 
-      if (current.isNotEmpty) {
-        if (chunks.isNotEmpty &&
-            current.length < minChars &&
-            chunks.last.length + 1 + current.length <= maxChars + 60) {
-          chunks[chunks.length - 1] = '${chunks.last} $current';
-        } else {
-          chunks.add(current);
-        }
-      }
+      chunks.addAll(
+        _partitionCohesively(units, maxChars: maxChars, minChars: minChars),
+      );
     }
 
     return chunks;
   }
 
-  static List<String> _splitLongSentence(String sentence, int maxChars) {
-    final parts = <String>[];
-    var remaining = sentence.trim();
-    while (remaining.length > maxChars) {
-      // Aim for a balanced split near the midpoint if only 2 chunks are needed,
-      // otherwise near maxChars, preferring natural clause punctuation.
-      final ideal = remaining.length <= maxChars * 1.7
-          ? remaining.length ~/ 2
-          : (maxChars * 0.82).round();
-      final window = remaining.substring(0, maxChars);
+  /// Exact DP partitioner over a paragraph's [units] that:
+  /// 1. Maximizes cohesion (keeps related sentences together & prefers ending
+  ///    chunks on terminal punctuation `. ! ? …`).
+  /// 2. Eliminates leftover orphan stubs (`len < minChars`) by balancing chunk
+  ///    sizes across the paragraph.
+  static List<String> _partitionCohesively(
+    List<String> units, {
+    required int maxChars,
+    required int minChars,
+  }) {
+    final n = units.length;
+    if (n == 1) return units;
 
-      int bestCutFor(List<String> delimiters) {
-        var bestIdx = -1;
-        var bestDist = 1 << 20;
-        for (final delim in delimiters) {
-          var searchFrom = maxChars ~/ 3;
-          while (searchFrom < window.length) {
-            final idx = window.indexOf(delim, searchFrom);
-            if (idx < 0) break;
-            final cutPos = idx + delim.length;
-            final dist = (cutPos - ideal).abs();
-            if (dist < bestDist) {
-              bestDist = dist;
-              bestIdx = cutPos;
+    final totalLen =
+        units.fold<int>(0, (sum, u) => sum + u.length) + (n - 1);
+    if (totalLen <= maxChars) {
+      return [units.join(' ')];
+    }
+
+    // Ideal balanced length per chunk for this paragraph.
+    final effectiveMin = minChars.clamp(20, (maxChars ~/ 2).clamp(20, maxChars));
+    final minChunkCount = (totalLen / maxChars).ceil().clamp(1, n);
+    final idealLen = (totalLen / minChunkCount).clamp(
+      effectiveMin.toDouble(),
+      maxChars.toDouble(),
+    );
+    // Allow slight overflow (+28 chars) only when needed to absorb a tiny stub.
+    final softMax = maxChars + 28;
+
+    final dp = List<double>.filled(n + 1, double.infinity);
+    final nextBreak = List<int>.filled(n + 1, n);
+    dp[n] = 0.0;
+
+    final terminalEndRe = RegExp(r'[.!?…]["”’»)\]]*$');
+    final clauseEndRe = RegExp(r'[;:—–,]["”’»)\]]*$');
+
+    for (var i = n - 1; i >= 0; i--) {
+      var spanLen = 0;
+      for (var j = i; j < n; j++) {
+        spanLen += units[j].length + (j > i ? 1 : 0);
+        if (j > i && spanLen > softMax) break;
+
+        // Hard limit: only exceed maxChars to absorb a short trailing unit.
+        if (j > i && spanLen > maxChars && units[j].length > effectiveMin) {
+          break;
+        }
+
+        final diff = spanLen - idealLen;
+        var cost = diff * diff;
+
+        // Heavy anti-leftover penalty for tiny chunks (< effectiveMin).
+        if (spanLen < effectiveMin && n > 1) {
+          final shortfall = effectiveMin - spanLen;
+          cost += shortfall * shortfall * 6.0;
+        }
+
+        // Mild penalty for using the soft overflow buffer.
+        if (spanLen > maxChars) {
+          final over = spanLen - maxChars;
+          cost += over * over * 3.0;
+        }
+
+        // Cohesion reward: strongly prefer ending a chunk on terminal
+        // punctuation (. ! ? …) over mid-sentence clause punctuation.
+        final endUnit = units[j];
+        if (terminalEndRe.hasMatch(endUnit)) {
+          cost -= 900.0;
+        } else if (clauseEndRe.hasMatch(endUnit)) {
+          cost -= 250.0;
+        } else {
+          cost += 600.0;
+        }
+
+        final totalCost = cost + dp[j + 1];
+        if (totalCost < dp[i]) {
+          dp[i] = totalCost;
+          nextBreak[i] = j + 1;
+        }
+      }
+    }
+
+    final result = <String>[];
+    var cursor = 0;
+    while (cursor < n) {
+      final end = nextBreak[cursor].clamp(cursor + 1, n);
+      result.add(units.sublist(cursor, end).join(' '));
+      cursor = end;
+    }
+    return result;
+  }
+
+  /// Splits an over-long sentence into balanced, punctuation-aligned clauses
+  /// without ever chopping a word in half or leaving a tiny trailing leftover.
+  static List<String> _splitLongSentence(
+    String sentence,
+    int maxChars, {
+    int minChars = 90,
+  }) {
+    final text = sentence.trim();
+    if (text.length <= maxChars) return [text];
+
+    final parts = <String>[];
+    var remaining = text;
+    final minTail = (minChars * 0.6).round().clamp(35, maxChars ~/ 2);
+
+    while (remaining.length > maxChars) {
+      final neededChunks = (remaining.length / maxChars).ceil().clamp(2, 50);
+      final ideal = (remaining.length / neededChunks).round().clamp(
+        minTail,
+        maxChars,
+      );
+      final maxCut = (remaining.length - minTail).clamp(minTail, maxChars);
+      final window = remaining.substring(0, maxCut.clamp(1, remaining.length));
+
+      int bestScoredCut() {
+        var bestPos = -1;
+        var bestScore = double.infinity;
+
+        void evalDelimiters(List<String> delims, double punctPenalty) {
+          for (final d in delims) {
+            var from = (minTail * 0.6).round().clamp(1, window.length);
+            while (from < window.length) {
+              final idx = window.indexOf(d, from);
+              if (idx < 0) break;
+              final cutPos = idx + d.length;
+              final tailLen = remaining.length - cutPos;
+              if (cutPos >= 20 && tailLen >= 20) {
+                final balancePenalty = (cutPos - ideal).abs().toDouble();
+                final leftoverPenalty = tailLen < minTail
+                    ? (minTail - tailLen) * 5.0
+                    : 0.0;
+                final score = punctPenalty + balancePenalty + leftoverPenalty;
+                if (score < bestScore) {
+                  bestScore = score;
+                  bestPos = cutPos;
+                }
+              }
+              from = idx + 1;
             }
-            searchFrom = idx + 1;
           }
         }
-        return bestIdx;
+
+        // Rank punctuation marks by linguistic cohesion:
+        // Tier 1: strong clause breaks (; — – :)
+        evalDelimiters(const ['; ', ' — ', ' – ', ': '], 0.0);
+        // Tier 2: comma breaks (, )
+        evalDelimiters(const [', '], 22.0);
+        // Tier 3: coordinating/subordinating conjunctions (EN + ES)
+        evalDelimiters(const [
+          ' and ', ' but ', ' because ', ' while ', ' although ', ' which ',
+          ' pero ', ' aunque ', ' porque ', ' mientras ', ' donde ', ' cuando ',
+        ], 55.0);
+        // Tier 4: plain whitespace fallback (never mid-word)
+        evalDelimiters(const [' '], 120.0);
+
+        return bestPos;
       }
 
-      var cut = bestCutFor(const ['; ', ' — ', ' – ', ': ']);
-      if (cut < 0) cut = bestCutFor(const [', ']);
-      if (cut < 0) cut = bestCutFor(const [' ']);
-      if (cut < maxChars ~/ 3) {
-        // Invariant: NEVER chop a word in half. Prefer the nearest space even
-        // if slightly past maxChars; only hard-cut if the entire span is one
-        // unbroken token with zero spaces.
-        final nextSpace = remaining.indexOf(' ', maxChars);
+      var cut = bestScoredCut();
+      if (cut < 1) {
+        // Invariant: NEVER chop a word in half.
         final prevSpace = window.lastIndexOf(' ');
+        final nextSpace = remaining.indexOf(' ', maxChars);
         if (prevSpace > 0) {
           cut = prevSpace + 1;
         } else if (nextSpace > 0) {

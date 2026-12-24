@@ -477,6 +477,39 @@ void main() {
       expect(chunks.join(' '), longSentence);
     });
 
+    test('maximizes cohesion, eliminates tiny leftovers, and prefers punctuation marks', () {
+      // 3 sentences where greedy packing at maxChars=140 would produce
+      // [100] + [100] + [28 leftover], whereas cohesive DP balances them cleanly!
+      const para =
+          'The observatory stood high above the silent valley where stars burned cold. '
+          'Every night the astronomers recorded faint signals from distant galaxies. '
+          'Tonight was different.';
+      final chunks = LocalPdfProcessor.splitIntoTtsChunks(
+        para,
+        maxChars: 150,
+        minChars: 65,
+      );
+      expect(chunks.length, 2);
+      // Neither chunk is a tiny leftover stub, and both end on terminal punctuation.
+      for (final c in chunks) {
+        expect(c.length, greaterThanOrEqualTo(65));
+        expect(c.endsWith('.'), isTrue);
+      }
+
+      // Long sentence with a clear semicolon near the middle: must split right on `;`!
+      const longClause =
+          'The ancient library held thousands of forgotten manuscripts from every corner of the empire; '
+          'yet only a handful of scholars still knew how to decipher the oldest astronomical charts.';
+      final clauseChunks = LocalPdfProcessor.splitIntoTtsChunks(
+        longClause,
+        maxChars: 130,
+        minChars: 55,
+      );
+      expect(clauseChunks.length, 2);
+      expect(clauseChunks.first.endsWith(';'), isTrue);
+      expect(clauseChunks.last.length, greaterThanOrEqualTo(60));
+    });
+
     test('spliceChapterBatches replaces ONLY target chapter and preserves other chapters untouched', () {
       final existing = [
         const AudioBatchRecord(
