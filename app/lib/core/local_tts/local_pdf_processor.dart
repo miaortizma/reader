@@ -96,7 +96,7 @@ class LocalPdfProcessor {
   /// Persisted per batch in SQLite (`audio_batches.slicing_version`) so the app
   /// can detect chapters sliced by an older algorithm and surgically reprocess
   /// only that chapter without touching the rest of the book.
-  static const String slicingVersion = 'v4-paragraphs-fulltext';
+  static const String slicingVersion = 'v5-preserve-paragraphs';
 
   static const Set<String> _nonTerminalAbbreviations = {
     'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'sra', 'srta', 'st', 'jr',
@@ -623,25 +623,22 @@ class LocalPdfProcessor {
       return pages.map((page) {
         return page
             .split('\n')
-            .where((ln) => !_pageNumberRe.hasMatch(ln))
+            .where((ln) => ln.trim().isEmpty || !_pageNumberRe.hasMatch(ln))
             .join('\n');
       }).toList();
     }
 
     final firstCounts = <String, int>{};
     final lastCounts = <String, int>{};
-    final splitPages = <List<String>>[];
+    final rawSplitPages = <List<String>>[];
 
     for (final page in pages) {
-      final lines = page
-          .split('\n')
-          .map((l) => l.trim())
-          .where((l) => l.isNotEmpty)
-          .toList();
-      splitPages.add(lines);
-      if (lines.isNotEmpty) {
-        firstCounts[lines.first] = (firstCounts[lines.first] ?? 0) + 1;
-        lastCounts[lines.last] = (lastCounts[lines.last] ?? 0) + 1;
+      final rawLines = page.split('\n').map((l) => l.trim()).toList();
+      rawSplitPages.add(rawLines);
+      final nonEmpty = rawLines.where((l) => l.isNotEmpty).toList();
+      if (nonEmpty.isNotEmpty) {
+        firstCounts[nonEmpty.first] = (firstCounts[nonEmpty.first] ?? 0) + 1;
+        lastCounts[nonEmpty.last] = (lastCounts[nonEmpty.last] ?? 0) + 1;
       }
     }
 
@@ -655,14 +652,22 @@ class LocalPdfProcessor {
         .map((e) => e.key)
         .toSet();
 
-    return splitPages.map((lines) {
+    return rawSplitPages.map((rawLines) {
+      // Trim leading/trailing empty lines only to locate the first/last text line,
+      // while preserving all internal empty lines (\n\n paragraph & heading breaks!).
       var start = 0;
-      var end = lines.length;
-      if (end > start && headers.contains(lines[start])) start++;
-      if (end > start && footers.contains(lines[end - 1])) end--;
-      return lines
+      while (start < rawLines.length && rawLines[start].isEmpty) {
+        start++;
+      }
+      var end = rawLines.length;
+      while (end > start && rawLines[end - 1].isEmpty) {
+        end--;
+      }
+      if (end > start && headers.contains(rawLines[start])) start++;
+      if (end > start && footers.contains(rawLines[end - 1])) end--;
+      return rawLines
           .sublist(start, end)
-          .where((ln) => !_pageNumberRe.hasMatch(ln))
+          .where((ln) => ln.isEmpty || !_pageNumberRe.hasMatch(ln))
           .join('\n');
     }).toList();
   }

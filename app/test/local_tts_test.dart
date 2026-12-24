@@ -350,6 +350,26 @@ void main() {
       expect(batch.previewText, longText);
       expect(batch.previewText.length, greaterThan(170));
     });
+
+    test('stripRepeatedHeadersFooters preserves paragraph/heading breaks so titles are standalone batches', () {
+      final manifest = LocalPdfProcessor.preparePagesToManifest(
+        rawPages: [
+          'Running Header\nBroadcast Era, Year 7 Sophon\n\nFor the first time, humanity witnessed the extinction of a civilization.\n1',
+          'Running Header\nHowever, the anticipated mass hysteria did not occur.\n\nEver since the Great Ravine, humanity lived in a democratic society.\n2',
+          'Running Header\nOn the third day, Sophon invited Cheng Xin and Luo Ji to tea.\n3',
+        ],
+        tocEntries: const [('Broadcast Era, Year 7 Sophon', 0)],
+        chunksPerBatch: 1,
+        maxChunkChars: 220,
+      );
+
+      // The chapter title MUST be its own standalone batch, never glued to "For the first time...".
+      expect(manifest.batches.first.chunks.first.text, 'Broadcast Era, Year 7 Sophon');
+      expect(
+        manifest.batches[1].chunks.first.text,
+        startsWith('For the first time, humanity witnessed'),
+      );
+    });
   });
 
   group('WavUtils & VoiceProfileRecord (Voice Cloning)', () {
