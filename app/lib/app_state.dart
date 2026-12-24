@@ -250,6 +250,21 @@ class ReaderAppState extends ChangeNotifier {
     return db.listBookmarksForBook(bookId);
   }
 
+  /// Updates the automatic "last manual scroll" bookmark for [bookId].
+  Future<void> setAutoScrollBookmark(
+    String bookId, {
+    required int batchIndex,
+    String label = '',
+    String excerpt = '',
+  }) async {
+    await db.setAutoScrollBookmark(
+      bookId,
+      batchIndex: batchIndex,
+      label: label,
+      excerpt: excerpt,
+    );
+  }
+
   /// Adds a manual bookmark at [batchIndex] (or removes it if one already
   /// exists at the exact same batchIndex, returning `true` when added).
   Future<bool> toggleManualBookmark({

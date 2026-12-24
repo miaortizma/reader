@@ -1345,5 +1345,103 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 11: manual scroll persists a second automatic bookmark (auto_scroll) and surfaces it in Marcadores',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 24);
+
+          final book = BookRecord(
+            id: 'book-auto-scroll-bm',
+            title: 'Manual Scroll Bookmark Book',
+            pdfLocalPath: '/tmp/scroll_bm.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 20,
+            completedBatches: 20,
+            lastBatchIndex: 0,
+            furthestBatchIndex: 0,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 19,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 20; i++)
+              AudioBatchRecord(
+                bookId: 'book-auto-scroll-bm',
+                batchIndex: i,
+                chapterIndex: 0,
+                chapterTitle: 'Chapter 1',
+                localAudioPath: '/tmp/sb_$i.wav',
+                durationSec: 5.0,
+                status: 'done',
+                previewText:
+                    'Scroll bookmark paragraph $i with enough text to occupy multiple lines in the reader viewport.',
+              ),
+          ]);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: PlayerScreen(appState: appState, book: book),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          await tester.pumpAndSettle();
+
+          // Perform a genuine manual drag downward into the book.
+          await tester.drag(
+            find.byType(CustomScrollView),
+            const Offset(0, -420),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          await tester.pumpAndSettle();
+
+          // Verify SQLite persisted the single auto_scroll bookmark at batch > 0.
+          final bookmarks = await db.listBookmarksForBook(book.id);
+          final scrollBms =
+              bookmarks.where((b) => b.kind == BookmarkKind.autoScroll).toList();
+          expect(scrollBms.length, 1);
+          expect(scrollBms.first.batchIndex, greaterThan(0));
+
+          // Open Índice -> Marcadores and confirm "Último scroll manual" is visible.
+          await tester.tap(find.text('Índice'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Marcadores'));
+          await tester.pumpAndSettle();
+
+          expect(find.textContaining('Último scroll manual'), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
   });
 }

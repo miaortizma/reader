@@ -395,6 +395,33 @@ class ReaderDatabase implements OwnedRuntimeStore {
     );
   }
 
+  /// Persists the single automatic "last manual scroll" bookmark for [bookId].
+  Future<void> setAutoScrollBookmark(
+    String bookId, {
+    required int batchIndex,
+    String label = '',
+    String excerpt = '',
+  }) async {
+    final db = await database;
+    await _ensureBookmarksTable(db);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    await db.insert(
+      'bookmarks',
+      {
+        'id': BookmarkRecord.autoScrollId(bookId),
+        'book_id': bookId,
+        'kind': BookmarkKind.autoScroll.id,
+        'batch_index': batchIndex,
+        'position_ms': 0,
+        'label': label,
+        'excerpt': excerpt,
+        'created_at': nowIso,
+        'updated_at': nowIso,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
   Future<List<BookmarkRecord>> listBookmarksForBook(String bookId) async {
     final db = await database;
     await _ensureBookmarksTable(db);
@@ -402,7 +429,8 @@ class ReaderDatabase implements OwnedRuntimeStore {
       'bookmarks',
       where: 'book_id = ?',
       whereArgs: [bookId],
-      orderBy: "CASE WHEN kind = 'auto_furthest' THEN 0 ELSE 1 END, updated_at DESC",
+      orderBy:
+          "CASE kind WHEN 'auto_furthest' THEN 0 WHEN 'auto_scroll' THEN 1 ELSE 2 END, updated_at DESC",
     );
     return rows.map(BookmarkRecord.fromMap).toList();
   }

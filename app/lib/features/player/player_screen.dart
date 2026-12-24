@@ -108,6 +108,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _autoFollow = true;
   int _programmaticScrollDepth = 0;
   double _humanDragAccumulator = 0.0;
+  bool _hadManualDrag = false;
+  int? _lastSavedScrollBatchIndex;
   int? _lastAutoScrolledBatchIndex;
   int? _lastAutoScrolledChunkKey;
   Orientation? _lastOrientation;
@@ -327,6 +329,65 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (b.isAutoFurthest) return b;
     }
     return null;
+  }
+
+  BookmarkRecord? get _autoScrollBookmark {
+    for (final b in _bookmarks) {
+      if (b.isAutoScroll) return b;
+    }
+    return null;
+  }
+
+  void _captureManualScrollBookmark() {
+    final vpBox =
+        _readerViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (vpBox == null || !vpBox.attached) return;
+    final vpTop = vpBox.localToGlobal(Offset.zero).dy;
+    final targetY = vpTop + vpBox.size.height * 0.25;
+
+    int? bestBatchIdx;
+    var bestDist = double.infinity;
+    for (final entry in _batchKeys.entries) {
+      final box = entry.value.currentContext?.findRenderObject() as RenderBox?;
+      if (box == null || !box.attached) continue;
+      final itemTop = box.localToGlobal(Offset.zero).dy;
+      final dist = (itemTop - targetY).abs();
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestBatchIdx = entry.key;
+      }
+    }
+    if (bestBatchIdx == null || bestBatchIdx == _lastSavedScrollBatchIndex) {
+      return;
+    }
+    final batch = _batchByIndex(bestBatchIdx);
+    if (batch == null) return;
+    _lastSavedScrollBatchIndex = bestBatchIdx;
+    final now = DateTime.now().toUtc();
+    final updatedBm = BookmarkRecord(
+      id: BookmarkRecord.autoScrollId(widget.book.id),
+      bookId: widget.book.id,
+      kind: BookmarkKind.autoScroll,
+      batchIndex: batch.batchIndex,
+      label: batch.chapterTitle,
+      excerpt: batch.fullText,
+      createdAt: now,
+      updatedAt: now,
+    );
+    setState(() {
+      _bookmarks = [
+        ..._bookmarks.where((b) => !b.isAutoScroll),
+        updatedBm,
+      ];
+    });
+    unawaited(
+      widget.appState.setAutoScrollBookmark(
+        widget.book.id,
+        batchIndex: batch.batchIndex,
+        label: batch.chapterTitle,
+        excerpt: batch.fullText,
+      ),
+    );
   }
 
   bool _hasManualBookmarkAt(int batchIndex) {
@@ -1482,19 +1543,27 @@ class _PlayerScreenState extends State<PlayerScreen>
               onNotification: (notification) {
                 if (notification is ScrollStartNotification) {
                   _humanDragAccumulator = 0.0;
+                  _hadManualDrag = false;
                 } else if (notification is ScrollUpdateNotification) {
                   // Only pause auto-follow after an intentional human finger
                   // drag (> 48px), never on programmatic animations or tiny
                   // accidental taps/brushes on the touchscreen.
                   if (notification.dragDetails != null &&
-                      _programmaticScrollDepth == 0 &&
-                      _autoFollow) {
+                      _programmaticScrollDepth == 0) {
                     _humanDragAccumulator +=
                         (notification.scrollDelta ?? 0.0).abs();
                     if (_humanDragAccumulator > 48.0) {
-                      setState(() => _autoFollow = false);
+                      _hadManualDrag = true;
+                      if (_autoFollow) {
+                        setState(() => _autoFollow = false);
+                      }
                     }
                   }
+                } else if (notification is ScrollEndNotification &&
+                    _hadManualDrag &&
+                    _programmaticScrollDepth == 0) {
+                  _hadManualDrag = false;
+                  _captureManualScrollBookmark();
                 }
                 return false;
               },
@@ -1903,10 +1972,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                 updatedAt: DateTime.now().toUtc(),
               )
             : null);
+    final autoScrollBm = _autoScrollBookmark;
     final manualBookmarks =
         _bookmarks.where((b) => b.kind == BookmarkKind.manual).toList();
 
-    if (autoBm == null && manualBookmarks.isEmpty) {
+    if (autoBm == null && autoScrollBm == null && manualBookmarks.isEmpty) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(24),
@@ -1926,7 +1996,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        if (autoBm != null) ...[
+        if (autoBm != null || autoScrollBm != null) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
             child: Text(
@@ -1937,29 +2007,53 @@ class _PlayerScreenState extends State<PlayerScreen>
               ),
             ),
           ),
-          Card(
-            child: ListTile(
-              leading: Icon(Icons.bookmark, color: colorScheme.primary),
-              title: Text(
-                autoBm.label.isNotEmpty
-                    ? '${autoBm.label} • ${percentFor(autoBm.batchIndex)}'
-                    : 'Tu punto más lejano • ${percentFor(autoBm.batchIndex)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+          if (autoBm != null)
+            Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: Icon(Icons.bookmark, color: colorScheme.primary),
+                title: Text(
+                  autoBm.label.isNotEmpty
+                      ? '${autoBm.label} • ${percentFor(autoBm.batchIndex)}'
+                      : 'Tu punto más lejano • ${percentFor(autoBm.batchIndex)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: autoBm.excerpt.isNotEmpty
+                    ? Text(
+                        autoBm.excerpt,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : null,
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _jumpToBookmark(autoBm),
               ),
-              subtitle: autoBm.excerpt.isNotEmpty
-                  ? Text(
-                      autoBm.excerpt,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    )
-                  : null,
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _jumpToBookmark(autoBm),
             ),
-          ),
-          const SizedBox(height: 12),
+          if (autoScrollBm != null)
+            Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: Icon(Icons.history, color: colorScheme.secondary),
+                title: Text(
+                  'Último scroll manual • ${percentFor(autoScrollBm.batchIndex)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  autoScrollBm.excerpt.isNotEmpty
+                      ? autoScrollBm.excerpt
+                      : autoScrollBm.label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _jumpToBookmark(autoScrollBm),
+              ),
+            ),
+          const SizedBox(height: 8),
         ],
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),

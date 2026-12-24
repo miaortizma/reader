@@ -463,6 +463,7 @@ class AudioBatchRecord {
 
 enum BookmarkKind {
   autoFurthest('auto_furthest'),
+  autoScroll('auto_scroll'),
   manual('manual');
 
   const BookmarkKind(this.id);
@@ -493,6 +494,7 @@ class BookmarkRecord {
   });
 
   static String autoFurthestId(String bookId) => 'auto_furthest:$bookId';
+  static String autoScrollId(String bookId) => 'auto_scroll:$bookId';
 
   final String id;
   final String bookId;
@@ -505,6 +507,7 @@ class BookmarkRecord {
   final DateTime updatedAt;
 
   bool get isAutoFurthest => kind == BookmarkKind.autoFurthest;
+  bool get isAutoScroll => kind == BookmarkKind.autoScroll;
 
   Map<String, Object?> toMap() => {
     'id': id,
