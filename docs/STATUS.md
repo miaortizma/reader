@@ -12,4 +12,8 @@
 
 ## Active Backlog
 1. **Spec `001-voice-cloning`** (`docs/specs/001-voice-cloning/spec.md`): On-device voice cloning via Pocket TTS (`OfflineTtsPocketModelConfig`), `voice_profiles` + per-language `voice_samples`, and `OnDeviceModelRegistry`. Next step: verify Spanish ONNX bundle compatibility with `sherpa_onnx`.
-2. **Play Store Readiness:** Privacy policy, Play Store listing assets, and `TWO_WEEK_PLAYSTORE_PLAN.md` milestones.
+2. **TTS Pronunciation & Karaoke Sync (`docs/product/KNOWN_ISSUES_AND_TODOS.md`):**
+   - `[TODO-01]` Karaoke drift on long/dense paragraphs (forced alignment or shorter clause-level spans).
+   - `[TODO-02]` Number-to-words normalization (EN & ES: years, decimals, ordinals, percentages, currencies).
+   - `[TODO-03]` Automated Multimodal Audio QA harness (ASR round-trip WER + multimodal LLM-as-a-Judge audio listener).
+3. **Play Store Readiness:** Privacy policy, Play Store listing assets, and `TWO_WEEK_PLAYSTORE_PLAN.md` milestones.
