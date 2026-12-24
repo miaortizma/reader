@@ -1318,7 +1318,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 50));
           await tester.pumpAndSettle();
 
-          expect(find.text('PDF Pág. 2/5'), findsOneWidget);
+          expect(find.textContaining('PDF Pág. 2/5'), findsOneWidget);
           expect(find.byKey(const ValueKey('pdf_karaoke_overlay')), findsOneWidget);
           expect(fakeRenderer.renderedPageIndices, contains(1)); // 0-based page 2
 
@@ -1338,7 +1338,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 50));
           await tester.pumpAndSettle();
 
-          expect(find.text('PDF Pág. 4/5'), findsOneWidget);
+          expect(find.textContaining('PDF Pág. 4/5'), findsOneWidget);
           expect(fakeRenderer.renderedPageIndices, contains(3)); // 0-based page 4
 
           await tester.pumpWidget(const SizedBox.shrink());
@@ -1572,6 +1572,14 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('PDF Pág. 2/5'), findsOneWidget);
+
+        // Rotate to landscape (915x412): PdfDebugPane automatically switches to
+        // readable Fit-Width scrollable mode with compact single-row header.
+        tester.view.physicalSize = const Size(915, 412);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('pdf_fit_width_scroll')), findsOneWidget);
+        expect(find.textContaining('PDF Pág. 2/5 · Lote 6'), findsOneWidget);
       },
     );
   });

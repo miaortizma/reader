@@ -44,13 +44,23 @@ class PdfDebugPane extends StatefulWidget {
 }
 
 class _PdfDebugPaneState extends State<PdfDebugPane> {
+  final ScrollController _fitWidthScrollController = ScrollController();
   Uint8List? _pageBytes;
   PdfPageWordLayout? _wordLayout;
   int _pageCount = 0;
   int? _manualPageOverride;
+  bool? _fitWidthOverride;
   bool _loading = true;
   String? _error;
   int _renderTicket = 0;
+  double? _lastAutoScrolledNormTop;
+  Orientation? _lastOrientation;
+
+  @override
+  void dispose() {
+    _fitWidthScrollController.dispose();
+    super.dispose();
+  }
 
   int get _effectivePageNumber {
     final raw = _manualPageOverride ?? widget.syncedPageNumber;
@@ -105,11 +115,14 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
       });
     }
     try {
+      final isLandscape =
+          mounted && MediaQuery.orientationOf(context) == Orientation.landscape;
+      final renderWidth = (widget.isFullPdfMode || isLandscape) ? 1400 : 960;
       final results = await Future.wait<Object?>([
         widget.renderer.renderPage(
           widget.pdfPath,
           pageIndex: pageIdx,
-          width: widget.isFullPdfMode ? 1200 : 900,
+          width: renderWidth,
         ),
         widget.wordLayoutExtractor.extractPageWords(
           widget.pdfPath,
@@ -122,11 +135,15 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
       setState(() {
         _pageBytes = bytes;
         _wordLayout = layout;
+        _lastAutoScrolledNormTop = null;
         _loading = false;
         if (bytes == null) {
           _error = 'No se pudo renderizar la página $_effectivePageNumber.';
         }
       });
+      if (_fitWidthScrollController.hasClients) {
+        _fitWidthScrollController.jumpTo(0);
+      }
     } catch (e) {
       if (!mounted || ticket != _renderTicket) return;
       setState(() {
@@ -202,9 +219,51 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
     callback(_effectivePageNumber, contextWords);
   }
 
+  void _autoScrollFitWidthToHighlight(
+    double normTop,
+    double pagePixelHeight,
+    double viewportHeight,
+  ) {
+    if (!_fitWidthScrollController.hasClients ||
+        pagePixelHeight <= viewportHeight) {
+      return;
+    }
+    if (_lastAutoScrolledNormTop != null &&
+        (normTop - _lastAutoScrolledNormTop!).abs() < 0.04) {
+      return;
+    }
+    _lastAutoScrolledNormTop = normTop;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_fitWidthScrollController.hasClients) return;
+      final pos = _fitWidthScrollController.position;
+      final target = (normTop * pagePixelHeight - viewportHeight * 0.32).clamp(
+        pos.minScrollExtent,
+        pos.maxScrollExtent,
+      );
+      if ((target - pos.pixels).abs() < 12.0) return;
+      unawaited(
+        _fitWidthScrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final orientation = MediaQuery.orientationOf(context);
+    final isLandscape = orientation == Orientation.landscape;
+    if (_lastOrientation != null && _lastOrientation != orientation) {
+      // Reset manual fit override on rotation so landscape automatically
+      // adopts readable Fit-Width and portrait adopts Fit-Page.
+      _fitWidthOverride = null;
+      _lastAutoScrolledNormTop = null;
+    }
+    _lastOrientation = orientation;
+    final fitWidth = _fitWidthOverride ?? isLandscape;
     final page = _effectivePageNumber;
     final totalLabel = _pageCount > 0 ? '/$_pageCount' : '';
 
@@ -219,7 +278,10 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
     return Column(
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          padding: EdgeInsets.symmetric(
+            horizontal: 6,
+            vertical: isLandscape ? 1 : 4,
+          ),
           decoration: BoxDecoration(
             color: colorScheme.surfaceContainerLow,
             border: Border(
@@ -238,26 +300,38 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
                 icon: const Icon(Icons.chevron_left),
               ),
               Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'PDF Pág. $page$totalLabel',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: colorScheme.primary,
+                child: isLandscape
+                    ? Text(
+                        'PDF Pág. $page$totalLabel · Lote ${widget.activeBatchIndex + 1}',
+                        maxLines: 1,
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: colorScheme.primary,
+                            ),
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'PDF Pág. $page$totalLabel',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: colorScheme.primary,
+                                ),
+                          ),
+                          Text(
+                            'Lote ${widget.activeBatchIndex + 1}',
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
+                          ),
+                        ],
                       ),
-                    ),
-                    Text(
-                      'Lote ${widget.activeBatchIndex + 1}',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
               ),
               if (_manualPageOverride != null)
                 IconButton(
@@ -278,6 +352,20 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
                     ? () => _nudgePage(1)
                     : null,
                 icon: const Icon(Icons.chevron_right),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                iconSize: 18,
+                tooltip: fitWidth
+                    ? 'Ver página completa'
+                    : 'Ajustar al ancho (leer cómodo)',
+                onPressed: () => setState(() {
+                  _fitWidthOverride = !fitWidth;
+                  _lastAutoScrolledNormTop = null;
+                }),
+                icon: Icon(
+                  fitWidth ? Icons.fit_screen_outlined : Icons.width_full,
+                ),
               ),
               if (widget.onToggleFullPdfMode != null)
                 IconButton(
@@ -320,63 +408,104 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
                   )
                 : Stack(
                     children: [
-                      InteractiveViewer(
-                        minScale: 1.0,
-                        maxScale: 4.0,
-                        child: Center(
-                          child: AspectRatio(
-                            aspectRatio: _wordLayout?.aspectRatio ?? (8.5 / 11),
-                            child: LayoutBuilder(
-                              builder: (context, constraints) {
-                                final renderSize = Size(
-                                  constraints.maxWidth,
-                                  constraints.maxHeight,
-                                );
-                                return GestureDetector(
-                                  key: const ValueKey('pdf_tap_surface'),
-                                  behavior: HitTestBehavior.opaque,
-                                  onTapUp: (details) => _handlePageTap(
-                                    details.localPosition,
-                                    renderSize,
-                                  ),
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      Image.memory(
-                                        _pageBytes!,
-                                        fit: BoxFit.fill,
-                                        gaplessPlayback: true,
-                                      ),
-                                      if (karaokeMatch
-                                              .sentenceBoxes.isNotEmpty ||
-                                          karaokeMatch.activeWordBox != null)
-                                        CustomPaint(
-                                          key: const ValueKey(
-                                            'pdf_karaoke_overlay',
-                                          ),
-                                          painter: _PdfKaraokeOverlayPainter(
-                                            sentenceBoxes:
-                                                karaokeMatch.sentenceBoxes,
-                                            activeWordBox:
-                                                karaokeMatch.activeWordBox,
-                                            sentenceColor: const Color(
-                                              0xFFFFD54F,
-                                            ).withAlpha(65),
-                                            activeWordColor: const Color(
-                                              0xFFFFB300,
-                                            ).withAlpha(140),
-                                            underlineColor: const Color(
-                                              0xFFE65100,
-                                            ),
+                      LayoutBuilder(
+                        builder: (context, viewportConstraints) {
+                          final aspect = _wordLayout?.aspectRatio ?? (8.5 / 11);
+                          Widget buildPdfPageSurface(double width, double height) {
+                            final renderSize = Size(width, height);
+                            return SizedBox(
+                              width: width,
+                              height: height,
+                              child: GestureDetector(
+                                key: const ValueKey('pdf_tap_surface'),
+                                behavior: HitTestBehavior.opaque,
+                                onTapUp: (details) => _handlePageTap(
+                                  details.localPosition,
+                                  renderSize,
+                                ),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Image.memory(
+                                      _pageBytes!,
+                                      fit: BoxFit.fill,
+                                      gaplessPlayback: true,
+                                    ),
+                                    if (karaokeMatch
+                                            .sentenceBoxes.isNotEmpty ||
+                                        karaokeMatch.activeWordBox != null)
+                                      CustomPaint(
+                                        key: const ValueKey(
+                                          'pdf_karaoke_overlay',
+                                        ),
+                                        painter: _PdfKaraokeOverlayPainter(
+                                          sentenceBoxes:
+                                              karaokeMatch.sentenceBoxes,
+                                          activeWordBox:
+                                              karaokeMatch.activeWordBox,
+                                          sentenceColor: const Color(
+                                            0xFFFFD54F,
+                                          ).withAlpha(65),
+                                          activeWordColor: const Color(
+                                            0xFFFFB300,
+                                          ).withAlpha(140),
+                                          underlineColor: const Color(
+                                            0xFFE65100,
                                           ),
                                         ),
-                                    ],
-                                  ),
-                                );
-                              },
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }
+
+                          if (fitWidth) {
+                            final pageWidth = viewportConstraints.maxWidth;
+                            final pageHeight = pageWidth / aspect;
+                            final focusBox =
+                                karaokeMatch.activeWordBox ??
+                                (karaokeMatch.sentenceBoxes.isNotEmpty
+                                    ? karaokeMatch.sentenceBoxes.first
+                                    : null);
+                            if (focusBox != null) {
+                              _autoScrollFitWidthToHighlight(
+                                focusBox.normTop,
+                                pageHeight,
+                                viewportConstraints.maxHeight,
+                              );
+                            }
+                            return InteractiveViewer(
+                              minScale: 1.0,
+                              maxScale: 3.5,
+                              child: SingleChildScrollView(
+                                key: const ValueKey('pdf_fit_width_scroll'),
+                                controller: _fitWidthScrollController,
+                                child: buildPdfPageSurface(
+                                  pageWidth,
+                                  pageHeight,
+                                ),
+                              ),
+                            );
+                          }
+
+                          return InteractiveViewer(
+                            minScale: 1.0,
+                            maxScale: 4.0,
+                            child: Center(
+                              child: AspectRatio(
+                                aspectRatio: aspect,
+                                child: LayoutBuilder(
+                                  builder: (context, boxConstraints) =>
+                                      buildPdfPageSurface(
+                                        boxConstraints.maxWidth,
+                                        boxConstraints.maxHeight,
+                                      ),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
+                          );
+                        },
                       ),
                       if (_loading)
                         const Positioned(
