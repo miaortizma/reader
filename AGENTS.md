@@ -33,6 +33,13 @@ Read `docs/STATUS.md` at the start of every session.
 - **Architectural boundaries:** `app/lib/core/` and `app/lib/data/` must never import UI (`features/`, `material_ui`). Background synthesis (`ConversionService`) must preserve playback checkpoints via `updateBookMetadataPreservingCheckpoint`.
 - **Security:** Never commit `*.jks`, `*.keystore`, `key.properties`, `scripts/run_dev.ps1`, `build/`, or `app/android/.kotlin/`.
 
+## Versioning (SemVer)
+- Current baseline is `v0.7.0` (never rewrite published tags).
+- **Default to `PATCH` (`v0.7.1`, `v0.7.2`, …)** for bug fixes, UX polish, refactors, and iterations on an in-progress feature.
+- **Bump `MINOR` (`v0.8.0`) ONLY** when a full feature spec (`docs/specs/<NNN>/`) ships end-to-end as a cohesive milestone (never bump minor per commit or quick follow-up).
+- **Reserve `MAJOR` (`v1.0.0`)** strictly for the public Google Play Store launch.
+- Avoid cutting back-to-back tags while iterating; if a newer commit supersedes an in-flight CI release build, cancel the old run (`gh run cancel`) instead of burning another version number.
+
 ## Key References
 - Current release & backlog: `docs/STATUS.md`
 - Architecture Decision Records: `docs/adr/`
