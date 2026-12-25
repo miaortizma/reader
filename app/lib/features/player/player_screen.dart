@@ -555,11 +555,18 @@ class _PlayerScreenState extends State<PlayerScreen>
         widget.book.id,
       );
       final latestBook = await widget.appState.db.getBook(widget.book.id);
+      final refreshedBookmarks = await widget.appState.listBookmarksForBook(
+        widget.book.id,
+      );
       if (!mounted) return;
       setState(() {
         _batches = refreshedBatches;
-        if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
-          _tocEntries = latestBook.tocEntries;
+        _bookmarks = refreshedBookmarks;
+        if (latestBook != null) {
+          _furthestBatchIndex = latestBook.furthestBatchIndex;
+          if (latestBook.tocEntries.isNotEmpty) {
+            _tocEntries = latestBook.tocEntries;
+          }
         }
       });
       ScaffoldMessenger.of(context)
@@ -597,11 +604,18 @@ class _PlayerScreenState extends State<PlayerScreen>
         widget.book.id,
       );
       final latestBook = await widget.appState.db.getBook(widget.book.id);
+      final refreshedBookmarks = await widget.appState.listBookmarksForBook(
+        widget.book.id,
+      );
       if (!mounted) return;
       setState(() {
         _batches = refreshedBatches;
-        if (latestBook != null && latestBook.tocEntries.isNotEmpty) {
-          _tocEntries = latestBook.tocEntries;
+        _bookmarks = refreshedBookmarks;
+        if (latestBook != null) {
+          _furthestBatchIndex = latestBook.furthestBatchIndex;
+          if (latestBook.tocEntries.isNotEmpty) {
+            _tocEntries = latestBook.tocEntries;
+          }
         }
       });
       if (startBatch != null) {
@@ -1435,51 +1449,78 @@ class _PlayerScreenState extends State<PlayerScreen>
           color: colorScheme.secondaryContainer.withAlpha(140),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.auto_fix_high_outlined,
-                  size: 16,
-                  color: colorScheme.onSecondaryContainer,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    _upgradingChapterSlicing
-                        ? 'Actualizando texto (${LocalPdfProcessor.slicingVersion})...'
-                        : '$legacyChapters cap(s) con corte anterior',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSecondaryContainer,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-                if (activeIsLegacy)
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                    onPressed: _upgradingChapterSlicing
-                        ? null
-                        : () => unawaited(
-                            _upgradeChapterSlicing(batch.chapterIndex),
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 6,
+                runSpacing: 2,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.auto_fix_high_outlined,
+                        size: 16,
+                        color: colorScheme.onSecondaryContainer,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _upgradingChapterSlicing
+                              ? 'Actualizando texto (${LocalPdfProcessor.slicingVersion})...'
+                              : '$legacyChapters cap(s) con corte anterior',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSecondaryContainer,
+                            fontWeight: FontWeight.w500,
                           ),
-                    child: const Text('Este cap.'),
+                        ),
+                      ),
+                    ],
                   ),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      if (activeIsLegacy)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                          ),
+                          onPressed: _upgradingChapterSlicing
+                              ? null
+                              : () => unawaited(
+                                  _upgradeChapterSlicing(batch.chapterIndex),
+                                ),
+                          child: const Text('Este cap.'),
+                        ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                        ),
+                        onPressed: _upgradingChapterSlicing
+                            ? null
+                            : () => unawaited(_upgradeEntireBookSlicing(batch)),
+                        child: const Text('Todo el libro'),
+                      ),
+                    ],
                   ),
-                  onPressed: _upgradingChapterSlicing
-                      ? null
-                      : () => unawaited(_upgradeEntireBookSlicing(batch)),
-                  child: const Text('Todo el libro'),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -1934,38 +1975,59 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ],
               ),
             ),
-            if (_furthestBatchIndex > activeBatchIndex + 2)
+            if (_furthestBatchIndex.clamp(0, _batches.length - 1) >
+                    activeBatchIndex + 2 ||
+                !_autoFollow)
               Positioned(
-                left: 16,
-                bottom: 16,
-                child: FilledButton.tonalIcon(
-                  onPressed: () {
-                    final autoBm =
-                        _autoFurthestBookmark ??
-                        BookmarkRecord(
-                          id: BookmarkRecord.autoFurthestId(widget.book.id),
-                          bookId: widget.book.id,
-                          kind: BookmarkKind.autoFurthest,
-                          batchIndex: _furthestBatchIndex,
-                          createdAt: DateTime.now().toUtc(),
-                          updatedAt: DateTime.now().toUtc(),
-                        );
-                    _jumpToBookmark(autoBm);
-                  },
-                  icon: const Icon(Icons.bookmark, size: 18),
-                  label: Text(
-                    'Volver a tu marca (${_batches.isNotEmpty ? (((_furthestBatchIndex + 1) / _batches.length) * 100).round() : 0}%)',
-                  ),
-                ),
-              ),
-            if (!_autoFollow)
-              Positioned(
-                right: 16,
-                bottom: 16,
-                child: FilledButton.tonalIcon(
-                  onPressed: () => _resumeAutoFollowOnBatch(activeBatchIndex),
-                  icon: const Icon(Icons.my_location, size: 18),
-                  label: const Text('Volver al audio'),
+                left: 12,
+                right: 12,
+                bottom: 12,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (_furthestBatchIndex.clamp(0, _batches.length - 1) >
+                        activeBatchIndex + 2)
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('btn_return_to_mark'),
+                        onPressed: () {
+                          final targetIdx = _furthestBatchIndex.clamp(
+                            0,
+                            _batches.length - 1,
+                          );
+                          if (targetIdx <= activeBatchIndex) return;
+                          final existingBm = _autoFurthestBookmark;
+                          final targetPosMs =
+                              (existingBm != null &&
+                                  existingBm.batchIndex == targetIdx)
+                              ? existingBm.positionMs
+                              : 0;
+                          final autoBm = BookmarkRecord(
+                            id: BookmarkRecord.autoFurthestId(widget.book.id),
+                            bookId: widget.book.id,
+                            kind: BookmarkKind.autoFurthest,
+                            batchIndex: targetIdx,
+                            positionMs: targetPosMs,
+                            createdAt: DateTime.now().toUtc(),
+                            updatedAt: DateTime.now().toUtc(),
+                          );
+                          _jumpToBookmark(autoBm);
+                        },
+                        icon: const Icon(Icons.bookmark, size: 18),
+                        label: Text(
+                          'Volver a tu marca (${_batches.isNotEmpty ? (((_furthestBatchIndex.clamp(0, _batches.length - 1) + 1) / _batches.length) * 100).round() : 0}%)',
+                        ),
+                      ),
+                    if (!_autoFollow)
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('btn_return_to_audio'),
+                        onPressed: () =>
+                            _resumeAutoFollowOnBatch(activeBatchIndex),
+                        icon: const Icon(Icons.my_location, size: 18),
+                        label: const Text('Volver al audio'),
+                      ),
+                  ],
                 ),
               ),
           ],

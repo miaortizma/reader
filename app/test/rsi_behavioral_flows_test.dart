@@ -1797,5 +1797,112 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 16: Volver a tu marca and Volver al audio never overlap and never jump backwards on stale auto_furthest bookmark',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 25);
+
+          final book = BookRecord(
+            id: 'book-pills-sync',
+            title: 'Pills Sync Book',
+            pdfLocalPath: '/tmp/pills.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 20,
+            completedBatches: 20,
+            lastBatchIndex: 5,
+            furthestBatchIndex: 15,
+            tocEntries: const [
+              TocEntry(
+                title: 'Chapter 1',
+                level: 0,
+                pageNumber: 1,
+                startBatchIndex: 0,
+                endBatchIndex: 19,
+                source: 'headings',
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 20; i++)
+              AudioBatchRecord(
+                bookId: book.id,
+                batchIndex: i,
+                chapterIndex: 0,
+                chapterTitle: 'Chapter 1',
+                localAudioPath: '/tmp/ps_$i.wav',
+                durationSec: 4.0,
+                status: 'done',
+                previewText: 'Paragraph $i with enough text to scroll freely in the reader.',
+              ),
+          ]);
+          // Intentionally insert a STALE auto_furthest bookmark pointing backwards (batch 1 < active 5).
+          await db.upsertBookmark(
+            BookmarkRecord(
+              id: BookmarkRecord.autoFurthestId(book.id),
+              bookId: book.id,
+              kind: BookmarkKind.autoFurthest,
+              batchIndex: 1,
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(home: PlayerScreen(appState: appState, book: book)),
+          );
+          for (var i = 0; i < 40 && find.byType(CustomScrollView).evaluate().isEmpty; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+
+          // Drag manually so BOTH "Volver a tu marca" and "Volver al audio" appear simultaneously.
+          await tester.drag(find.byType(CustomScrollView), const Offset(0, -240));
+          await tester.pumpAndSettle();
+
+          final markBtn = find.byKey(const ValueKey('btn_return_to_mark'));
+          final audioBtn = find.byKey(const ValueKey('btn_return_to_audio'));
+          expect(markBtn, findsOneWidget);
+          expect(audioBtn, findsOneWidget);
+
+          // Invariant 1: the two pills MUST NOT overlap on screen!
+          final markRect = tester.getRect(markBtn);
+          final audioRect = tester.getRect(audioBtn);
+          expect(markRect.overlaps(audioRect), isFalse);
+
+          // Invariant 2: tapping "Volver a tu marca" jumps forward to furthest (15),
+          // NEVER backward to the stale bookmark row (1)!
+          await tester.tap(markBtn);
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          await tester.pumpAndSettle();
+          expect(fakePlayer.currentIndex, 15);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          appState.dispose();
+        });
+      },
+    );
   });
 }

@@ -866,6 +866,13 @@ class ReaderAppState extends ChangeNotifier {
         clearError: true,
       ),
     );
+    await db.setFurthestBookmark(
+      latestBook.id,
+      batchIndex: remappedIdx,
+      positionMs: 0,
+      label: resumeBatch?.chapterTitle ?? '',
+      excerpt: resumeBatch?.fullText ?? '',
+    );
 
     if (playerService.currentBookId == latestBook.id) {
       if (completedCount == 0) {
