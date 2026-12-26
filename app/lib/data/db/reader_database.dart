@@ -702,6 +702,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   Future<List<VoiceProfileRecord>> listVoiceProfiles() async {
     final db = await database;
     await _ensureVoiceTables(db);
+    await _splitLegacyBilingualProfiles(db);
     final profileRows = await db.query(
       'voice_profiles',
       orderBy: 'updated_at DESC',
@@ -723,6 +724,70 @@ class ReaderDatabase implements OwnedRuntimeStore {
           ),
         )
         .toList();
+  }
+
+  /// Automatically migrates legacy pre-v0.8.14 bilingual profiles (which held
+  /// both `es` and `en` samples under one profile) into separate 1-language
+  /// profiles without deleting or moving any `.wav` files.
+  Future<void> _splitLegacyBilingualProfiles(Database db) async {
+    final profileRows = await db.query('voice_profiles');
+    final sampleRows = await db.query('voice_samples');
+    final samplesByProfile = <String, List<Map<String, Object?>>>{};
+    for (final s in sampleRows) {
+      final pid = s['profile_id'] as String;
+      samplesByProfile.putIfAbsent(pid, () => []).add(s);
+    }
+
+    for (final pRow in profileRows) {
+      final pid = pRow['id'] as String;
+      final samples = samplesByProfile[pid];
+      if (samples == null || samples.length <= 1) continue;
+
+      final origName = (pRow['name'] as String? ?? 'Mi Voz').trim();
+      final defLang = (pRow['default_language'] as String? ?? 'es')
+          .toLowerCase()
+          .startsWith('en')
+          ? 'en'
+          : 'es';
+      final createdAt =
+          pRow['created_at'] as String? ?? DateTime.now().toUtc().toIso8601String();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+
+      // Keep the sample matching default_language on the original profile;
+      // promote every other language sample into its own sibling profile.
+      var keptPrimary = false;
+      for (final s in samples) {
+        final sLang = (s['language'] as String? ?? 'es')
+            .toLowerCase()
+            .startsWith('en')
+            ? 'en'
+            : 'es';
+        if (!keptPrimary && sLang == defLang) {
+          keptPrimary = true;
+          continue;
+        }
+        final newProfileId = '${pid}_$sLang';
+        final newModel = sLang == 'en' ? 'sherpa_fp32_en' : 'kevin_fp32_es';
+        await db.insert(
+          'voice_profiles',
+          {
+            'id': newProfileId,
+            'name': '$origName (${sLang.toUpperCase()})',
+            'default_language': sLang,
+            'model_variant': newModel,
+            'created_at': createdAt,
+            'updated_at': nowIso,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        await db.update(
+          'voice_samples',
+          {'profile_id': newProfileId},
+          where: 'id = ?',
+          whereArgs: [s['id']],
+        );
+      }
+    }
   }
 
   Future<VoiceProfileRecord?> getVoiceProfile(String profileId) async {

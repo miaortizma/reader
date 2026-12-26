@@ -1490,11 +1490,14 @@ void main() {
           );
 
           final loaded = await db.listVoiceProfiles();
-          expect(loaded.length, 1);
-          expect(loaded.first.name, 'Mi Voz Natural');
-          expect(loaded.first.samples.length, 2);
-          expect(loaded.first.sampleForLanguage('es')?.durationSec, 9.4);
-          expect(loaded.first.sampleForLanguage('en')?.durationSec, 8.8);
+          // Legacy bilingual profile auto-splits into 2 clean 1-language profiles (ES + EN)!
+          expect(loaded.length, 2);
+          final esProf = loaded.firstWhere((p) => p.effectiveLanguage == 'es');
+          final enProf = loaded.firstWhere((p) => p.effectiveLanguage == 'en');
+          expect(esProf.name, 'Mi Voz Natural');
+          expect(esProf.primarySample?.durationSec, 9.4);
+          expect(enProf.name, 'Mi Voz Natural (EN)');
+          expect(enProf.primarySample?.durationSec, 8.8);
 
           final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
           final appState = _BehavioralTestAppState(
@@ -1512,7 +1515,9 @@ void main() {
           expect(find.textContaining('Mi Voz Natural'), findsOneWidget);
           expect(find.text('Gestionar mis voces'), findsOneWidget);
 
-          await db.deleteVoiceProfile('voice-1');
+          for (final p in loaded) {
+            await db.deleteVoiceProfile(p.id);
+          }
           expect(await db.listVoiceProfiles(), isEmpty);
 
           await tester.pumpWidget(const SizedBox.shrink());
@@ -2082,8 +2087,67 @@ void main() {
             '/tmp/my_voice_en.wav',
           );
 
+          await db.deleteVoiceProfile('vp-1');
           await tester.pumpWidget(const SizedBox.shrink());
           appState.dispose();
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 19: legacy bilingual profile (ES + EN samples) auto-splits into 2 single-language profiles with zero sample loss',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final now = DateTime.utc(2026, 12, 26);
+
+          // Simulate a pre-v0.8.14 profile holding BOTH ES and EN samples.
+          await db.upsertVoiceProfile(
+            VoiceProfileRecord(
+              id: 'legacy-vp',
+              name: 'Mi Voz',
+              defaultLanguage: 'es',
+              createdAt: now,
+            ),
+          );
+          await db.upsertVoiceSample(
+            VoiceSampleRecord(
+              id: 'legacy-vp_es',
+              profileId: 'legacy-vp',
+              language: 'es',
+              wavPath: '/tmp/legacy_es.wav',
+              durationSec: 9.5,
+              createdAt: now,
+            ),
+          );
+          await db.upsertVoiceSample(
+            VoiceSampleRecord(
+              id: 'legacy-vp_en',
+              profileId: 'legacy-vp',
+              language: 'en',
+              wavPath: '/tmp/legacy_en.wav',
+              durationSec: 10.2,
+              createdAt: now,
+            ),
+          );
+
+          final profiles = await db.listVoiceProfiles();
+          expect(profiles.length, 2);
+
+          final esProfile = profiles.firstWhere((p) => p.effectiveLanguage == 'es');
+          final enProfile = profiles.firstWhere((p) => p.effectiveLanguage == 'en');
+
+          expect(esProfile.samples.length, 1);
+          expect(esProfile.primarySample?.wavPath, '/tmp/legacy_es.wav');
+
+          expect(enProfile.name, 'Mi Voz (EN)');
+          expect(enProfile.modelVariant, PocketModelVariant.sherpaFp32En.id);
+          expect(enProfile.samples.length, 1);
+          expect(enProfile.primarySample?.wavPath, '/tmp/legacy_en.wav');
+
+          for (final p in profiles) {
+            await db.deleteVoiceProfile(p.id);
+          }
         });
       },
     );

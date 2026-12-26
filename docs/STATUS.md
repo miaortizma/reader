@@ -1,9 +1,10 @@
 # Reader — Project Status
 
-**Current Release:** `v0.8.14` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
+**Current Release:** `v0.8.15` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
 **Primary Platform:** Android (`arm64-v8a`, `minSdk 24`, offline-first Flutter)
 
-## Shipped Capabilities (`v0.8.14`)
+## Shipped Capabilities (`v0.8.15`)
+- **Automatic Zero-Loss Split of Legacy Bilingual Voice Profiles:** Any pre-`v0.8.14` voice profile holding both `ES` and `EN` samples automatically splits into two clean single-language profiles (`<Name>` for `ES` + `<Name> (EN)` for `EN`) on first read in `ReaderDatabase.listVoiceProfiles()`, preserving both existing `.wav` recordings untouched.
 - **Single-Language Voice Profiles & Studio UI Polish (*Estudio de Voz*):** Each voice profile is now strictly bound to 1 language (`ES` or `EN`, selected upfront on creation), shows only its single language sample and only models compatible with that language (`Pocket TTS FP32 (ES)` / `Multilingüe INT8` for ES; `Oficial FP32 (EN)` / `Oficial INT8 (EN)` / `Multilingüe INT8` for EN), and features a cleaner studio-grade Material 3 card layout with avatar badges, status pills, and an overflow menu (`Exportar WAV`, `Borrar muestra`, `Eliminar perfil`).
 - **Spanish FP32 Pocket TTS (`Pocket TTS FP32 (ES · 420 MB)`):** Added unquantized FP32 Spanish voice-cloning checkpoint (`KevinAHM/pocket-tts-onnx` FP32 `flow_lm_main`, `flow_lm_flow`, `mimi_decoder`, `text_conditioner` + `haex-space` BOS-patched `encoder.onnx` and tokenizer), verified end-to-end on real Spanish audio in `sherpa-onnx`, selectable per voice profile in *Gestionar mis voces*.
 - **Per-Voice-Profile ONNX Model Selector (DB v10) + Transparent Studio Voice DSP:** Each voice profile in *Gestionar mis voces* now owns its own `model_variant` (`Pocket TTS Oficial FP32`, `Oficial INT8`, or `Multilingüe INT8`) without touching saved `.wav` samples, plus 1-tap `Exportar WAV`. `WavUtils.prepareReferenceAudio` now runs a transparent studio DSP chain (DC offset removal, 80 Hz 2nd-order Butterworth HPF, gentle adaptive noise-floor attenuation, 15ms cosine fades, `-3 dB` normalization) automatically on both existing and new samples, complemented by Android hardware `NoiseSuppressor` during new microphone captures.
