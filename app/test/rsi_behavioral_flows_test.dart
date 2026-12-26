@@ -2045,8 +2045,9 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Existing voice profile and model selector card are both visible.
+          // Existing voice profile, export WAV button, and model selector card are visible.
           expect(find.text('Mi Voz Natural'), findsOneWidget);
+          expect(find.byTooltip('Exportar WAV'), findsOneWidget);
           expect(
             find.text('Modelo de clonación (reutiliza tu muestra)'),
             findsOneWidget,

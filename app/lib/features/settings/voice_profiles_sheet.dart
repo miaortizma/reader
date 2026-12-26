@@ -194,6 +194,47 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
     }
   }
 
+  Future<void> _exportWavSample(
+    VoiceProfileRecord profile,
+    VoiceSampleRecord sample,
+  ) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final src = File(sample.wavPath);
+      if (!await src.exists()) {
+        throw StateError('No se encontró el archivo WAV en el dispositivo.');
+      }
+      final bytes = await src.readAsBytes();
+      final safeName = profile.name
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+          .replaceAll(RegExp(r'^_+|_+$'), '');
+      final fileName =
+          '${safeName.isEmpty ? 'mi_voz' : safeName}_${sample.language}.wav';
+      final savedPath = await FilePicker.saveFile(
+        dialogTitle: 'Exportar muestra de voz (.wav)',
+        fileName: fileName,
+        bytes: bytes,
+      );
+      if (mounted && savedPath != null) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(content: Text('Muestra exportada: $fileName')),
+          );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('Error exportando WAV: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _confirmDeleteProfile(VoiceProfileRecord profile) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -306,6 +347,7 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
                     onRecord: (lang) => _openGuidedRecorder(profile.id, lang),
                     onImportWav: (lang) => _importWavSample(profile.id, lang),
                     onPreview: _togglePreview,
+                    onExportSample: (s) => _exportWavSample(profile, s),
                     onDeleteSample: (s) => widget.appState.deleteVoiceSample(s),
                     onDeleteProfile: () => _confirmDeleteProfile(profile),
                   ),
@@ -919,6 +961,7 @@ class _VoiceProfileCard extends StatelessWidget {
     required this.onRecord,
     required this.onImportWav,
     required this.onPreview,
+    required this.onExportSample,
     required this.onDeleteSample,
     required this.onDeleteProfile,
   });
@@ -929,6 +972,7 @@ class _VoiceProfileCard extends StatelessWidget {
   final ValueChanged<String> onRecord;
   final ValueChanged<String> onImportWav;
   final ValueChanged<VoiceSampleRecord> onPreview;
+  final ValueChanged<VoiceSampleRecord> onExportSample;
   final ValueChanged<VoiceSampleRecord> onDeleteSample;
   final VoidCallback onDeleteProfile;
 
@@ -977,6 +1021,9 @@ class _VoiceProfileCard extends StatelessWidget {
               onRecord: () => onRecord('es'),
               onImportWav: () => onImportWav('es'),
               onPreview: esSample == null ? null : () => onPreview(esSample),
+              onExport: esSample == null
+                  ? null
+                  : () => onExportSample(esSample),
               onDelete: esSample == null
                   ? null
                   : () => onDeleteSample(esSample),
@@ -990,6 +1037,9 @@ class _VoiceProfileCard extends StatelessWidget {
               onRecord: () => onRecord('en'),
               onImportWav: () => onImportWav('en'),
               onPreview: enSample == null ? null : () => onPreview(enSample),
+              onExport: enSample == null
+                  ? null
+                  : () => onExportSample(enSample),
               onDelete: enSample == null
                   ? null
                   : () => onDeleteSample(enSample),
@@ -1010,6 +1060,7 @@ class _LanguageSampleRow extends StatelessWidget {
     required this.onRecord,
     required this.onImportWav,
     required this.onPreview,
+    required this.onExport,
     required this.onDelete,
   });
 
@@ -1020,6 +1071,7 @@ class _LanguageSampleRow extends StatelessWidget {
   final VoidCallback onRecord;
   final VoidCallback onImportWav;
   final VoidCallback? onPreview;
+  final VoidCallback? onExport;
   final VoidCallback? onDelete;
 
   @override
@@ -1070,6 +1122,12 @@ class _LanguageSampleRow extends StatelessWidget {
                 tooltip: isPlaying ? 'Detener' : 'Escuchar muestra',
                 onPressed: busy ? null : onPreview,
                 icon: Icon(isPlaying ? Icons.stop : Icons.play_arrow),
+              ),
+            if (onExport != null)
+              IconButton.outlined(
+                tooltip: 'Exportar WAV',
+                onPressed: busy ? null : onExport,
+                icon: const Icon(Icons.download_outlined, size: 20),
               ),
             if (onDelete != null)
               IconButton(
