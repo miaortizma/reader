@@ -543,6 +543,10 @@ void main() {
         PocketModelVariant.haexInt8Multi,
       );
       expect(
+        PocketModelVariant.fromId('kevin_fp32_es'),
+        PocketModelVariant.kevinFp32Es,
+      );
+      expect(
         PocketModelVariant.fromId('unknown_id'),
         PocketModelVariant.sherpaFp32En,
       );
@@ -556,7 +560,16 @@ void main() {
         PocketModelManager.effectiveVariantFor('en', PocketModelVariant.sherpaInt8En),
         PocketModelVariant.sherpaInt8En,
       );
-      // ES automatically routes to multilingual haexInt8Multi
+      // ES-only FP32 routes EN books cleanly to Official FP32 EN
+      expect(
+        PocketModelManager.effectiveVariantFor('en', PocketModelVariant.kevinFp32Es),
+        PocketModelVariant.sherpaFp32En,
+      );
+      // ES uses kevinFp32Es when selected, or routes EN-only variants to haexInt8Multi
+      expect(
+        PocketModelManager.effectiveVariantFor('es', PocketModelVariant.kevinFp32Es),
+        PocketModelVariant.kevinFp32Es,
+      );
       expect(
         PocketModelManager.effectiveVariantFor('es', PocketModelVariant.sherpaFp32En),
         PocketModelVariant.haexInt8Multi,

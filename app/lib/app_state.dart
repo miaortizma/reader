@@ -267,6 +267,10 @@ class ReaderAppState extends ChangeNotifier {
         'en',
         variant: PocketModelVariant.sherpaInt8En,
       ),
+      'kevin_fp32_es': await pocketModelManager.isModelReady(
+        'es',
+        variant: PocketModelVariant.kevinFp32Es,
+      ),
       'haex_es': await pocketModelManager.isModelReady(
         'es',
         variant: PocketModelVariant.haexInt8Multi,
@@ -404,7 +408,9 @@ class ReaderAppState extends ChangeNotifier {
     String language = 'en',
   }) async {
     final lang = PocketModelManager.normalizeLanguage(language);
-    final key = variant.isOfficialTarBz2 ? variant.id : 'haex_$lang';
+    final key = variant == PocketModelVariant.haexInt8Multi
+        ? 'haex_$lang'
+        : variant.id;
     if (downloadingPocketKey != null) return;
     downloadingPocketKey = key;
     pocketModelStatus = 'Iniciando descarga ${variant.label}...';
@@ -432,7 +438,9 @@ class ReaderAppState extends ChangeNotifier {
     String language = 'en',
   }) async {
     final lang = PocketModelManager.normalizeLanguage(language);
-    final key = variant.isOfficialTarBz2 ? variant.id : 'haex_$lang';
+    final key = variant == PocketModelVariant.haexInt8Multi
+        ? 'haex_$lang'
+        : variant.id;
     await pocketModelManager.deleteModel(lang, variant: variant);
     pocketModelReady = {...pocketModelReady, key: false};
     pocketModelStatus = null;

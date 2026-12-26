@@ -943,6 +943,20 @@ class _VoiceProfileCard extends StatelessWidget {
                       language: 'en',
                     ),
                   )
+                else if (selected == PocketModelVariant.kevinFp32Es)
+                  _ModelPackChip(
+                    label: 'FP32 (ES)',
+                    ready: appState.pocketModelReady[selected.id] ?? false,
+                    busy: downloading,
+                    onDownload: () => appState.downloadPocketModel(
+                      variant: selected,
+                      language: 'es',
+                    ),
+                    onDelete: () => appState.deletePocketModel(
+                      variant: selected,
+                      language: 'es',
+                    ),
+                  )
                 else ...[
                   _ModelPackChip(
                     label: 'Multilingüe ES',

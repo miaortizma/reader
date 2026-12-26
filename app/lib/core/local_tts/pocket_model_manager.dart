@@ -32,6 +32,16 @@ enum PocketModelVariant {
         'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2',
     usesInt8Weights: true,
   ),
+  kevinFp32Es(
+    id: 'kevin_fp32_es',
+    label: 'Pocket TTS FP32 (ES · 420 MB)',
+    subtitle: 'Máxima fidelidad sin cuantización INT8 para español (FP32 completo).',
+    isOfficialTarBz2: false,
+    supportsSpanish: true,
+    archiveName: 'kevin_fp32_es',
+    archiveUrl: '',
+    usesInt8Weights: false,
+  ),
   haexInt8Multi(
     id: 'haex_int8_multi',
     label: 'Pocket TTS Multilingüe INT8 (ES + EN)',
@@ -118,6 +128,19 @@ class PocketModelManager {
   static const _hfBaseUrl =
       'https://huggingface.co/haex-space/pocket-tts-sherpa-onnx/resolve/main';
 
+  static const _kevinEsBaseUrl =
+      'https://huggingface.co/KevinAHM/pocket-tts-onnx/resolve/main/onnx/spanish';
+
+  static const Map<String, String> _kevinFp32EsFileUrls = {
+    'lm_main.onnx': '$_kevinEsBaseUrl/flow_lm_main.onnx',
+    'lm_flow.onnx': '$_kevinEsBaseUrl/flow_lm_flow.onnx',
+    'decoder.onnx': '$_kevinEsBaseUrl/mimi_decoder.onnx',
+    'text_conditioner.onnx': '$_kevinEsBaseUrl/text_conditioner.onnx',
+    'encoder.onnx': '$_hfBaseUrl/es/encoder.onnx',
+    'vocab.json': '$_hfBaseUrl/es/vocab.json',
+    'token_scores.json': '$_hfBaseUrl/es/token_scores.json',
+  };
+
   static const _haexRequiredFiles = [
     'lm_main.int8.onnx',
     'lm_flow.int8.onnx',
@@ -142,6 +165,9 @@ class PocketModelManager {
     final lang = normalizeLanguage(language);
     if (lang == 'es' && !selected.supportsSpanish) {
       return PocketModelVariant.haexInt8Multi;
+    }
+    if (lang == 'en' && selected == PocketModelVariant.kevinFp32Es) {
+      return PocketModelVariant.sherpaFp32En;
     }
     return selected;
   }
@@ -174,6 +200,22 @@ class PocketModelManager {
         lmFlowPath: p.join(dir, lmFlow),
         encoderPath: p.join(dir, 'encoder.onnx'),
         decoderPath: p.join(dir, decoder),
+        textConditionerPath: p.join(dir, 'text_conditioner.onnx'),
+        vocabJsonPath: p.join(dir, 'vocab.json'),
+        tokenScoresJsonPath: p.join(dir, 'token_scores.json'),
+      );
+    }
+
+    if (eff == PocketModelVariant.kevinFp32Es) {
+      final dir = p.join(root.path, eff.archiveName);
+      return PocketModelPaths(
+        variant: eff,
+        language: 'es',
+        rootDir: dir,
+        lmMainPath: p.join(dir, 'lm_main.onnx'),
+        lmFlowPath: p.join(dir, 'lm_flow.onnx'),
+        encoderPath: p.join(dir, 'encoder.onnx'),
+        decoderPath: p.join(dir, 'decoder.onnx'),
         textConditionerPath: p.join(dir, 'text_conditioner.onnx'),
         vocabJsonPath: p.join(dir, 'vocab.json'),
         tokenScoresJsonPath: p.join(dir, 'token_scores.json'),
@@ -216,6 +258,14 @@ class PocketModelManager {
 
     if (eff.isOfficialTarBz2) {
       return _downloadOfficialTarBz2(eff, paths, onProgress: onProgress);
+    }
+    if (eff == PocketModelVariant.kevinFp32Es) {
+      return _downloadNamedFiles(
+        title: 'Pocket FP32 (ES)',
+        fileUrls: _kevinFp32EsFileUrls,
+        paths: paths,
+        onProgress: onProgress,
+      );
     }
     return _downloadHaexFiles(lang, paths, onProgress: onProgress);
   }
@@ -281,6 +331,69 @@ class PocketModelManager {
     }
 
     onProgress?.call('${variant.label} listo offline.', 1.0);
+    return paths;
+  }
+
+  Future<PocketModelPaths> _downloadNamedFiles({
+    required String title,
+    required Map<String, String> fileUrls,
+    required PocketModelPaths paths,
+    void Function(String status, double? progress)? onProgress,
+  }) async {
+    final targetDir = Directory(paths.rootDir);
+    await targetDir.create(recursive: true);
+
+    final entries = fileUrls.entries.toList();
+    final totalFiles = entries.length;
+    for (var i = 0; i < totalFiles; i++) {
+      final fileName = entries[i].key;
+      final url = Uri.parse(entries[i].value);
+      final dest = File(p.join(paths.rootDir, fileName));
+      if (dest.existsSync() && dest.lengthSync() > 0) continue;
+
+      final part = File('${dest.path}.part');
+      if (part.existsSync()) await part.delete();
+
+      onProgress?.call(
+        'Descargando $title ${i + 1}/$totalFiles: $fileName...',
+        i / totalFiles,
+      );
+
+      final req = http.Request('GET', url);
+      final resp = await _http.send(req).timeout(const Duration(minutes: 15));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        await resp.stream.drain<void>();
+        throw HttpException(
+          'Error descargando $fileName (HTTP ${resp.statusCode})',
+          uri: url,
+        );
+      }
+
+      final contentLength = resp.contentLength ?? 0;
+      var received = 0;
+      final sink = part.openWrite();
+      try {
+        await for (final chunk in resp.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (contentLength > 0) {
+            final fileFrac = (received / contentLength).clamp(0.0, 1.0);
+            final overall = (i + fileFrac) / totalFiles;
+            onProgress?.call(
+              'Descargando $title ${i + 1}/$totalFiles (${(fileFrac * 100).round()}%)...',
+              overall,
+            );
+          }
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+
+      await part.rename(dest.path);
+    }
+
+    onProgress?.call('$title listo offline.', 1.0);
     return paths;
   }
 
