@@ -5,6 +5,7 @@ import 'package:reader/core/local_tts/english_phonemizer.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/local_pocket_tts_service.dart';
+import 'package:reader/core/local_tts/pocket_model_manager.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
 import 'package:reader/core/local_tts/wav_utils.dart';
 import 'package:reader/core/pdf/pdf_word_layout.dart';
@@ -498,6 +499,44 @@ void main() {
         expect(u.contains('"'), isFalse);
         expect(u.length, lessThanOrEqualTo(145));
       }
+    });
+
+    test('PocketModelVariant.fromId and effectiveVariantFor route ES to multilingual while keeping EN choice', () {
+      expect(
+        PocketModelVariant.fromId('sherpa_fp32_en'),
+        PocketModelVariant.sherpaFp32En,
+      );
+      expect(
+        PocketModelVariant.fromId('sherpa_int8_en'),
+        PocketModelVariant.sherpaInt8En,
+      );
+      expect(
+        PocketModelVariant.fromId('haex_int8_multi'),
+        PocketModelVariant.haexInt8Multi,
+      );
+      expect(
+        PocketModelVariant.fromId('unknown_id'),
+        PocketModelVariant.sherpaFp32En,
+      );
+
+      // EN respects user-chosen official FP32 or INT8 checkpoint
+      expect(
+        PocketModelManager.effectiveVariantFor('en', PocketModelVariant.sherpaFp32En),
+        PocketModelVariant.sherpaFp32En,
+      );
+      expect(
+        PocketModelManager.effectiveVariantFor('en', PocketModelVariant.sherpaInt8En),
+        PocketModelVariant.sherpaInt8En,
+      );
+      // ES automatically routes to multilingual haexInt8Multi
+      expect(
+        PocketModelManager.effectiveVariantFor('es', PocketModelVariant.sherpaFp32En),
+        PocketModelVariant.haexInt8Multi,
+      );
+      expect(
+        PocketModelManager.effectiveVariantFor('es', PocketModelVariant.sherpaInt8En),
+        PocketModelVariant.haexInt8Multi,
+      );
     });
   });
 

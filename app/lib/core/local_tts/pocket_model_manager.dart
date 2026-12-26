@@ -1,11 +1,79 @@
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+/// Selectable on-device voice-cloning checkpoints compatible with
+/// `sherpa_onnx 2.0.4`'s `OfflineTtsPocketModelConfig`. Users can swap between
+/// models at any time while reusing their existing recorded voice samples.
+enum PocketModelVariant {
+  sherpaFp32En(
+    id: 'sherpa_fp32_en',
+    label: 'Pocket TTS Oficial FP32 (EN · 160 MB)',
+    subtitle: 'Máxima fidelidad sin cuantización INT8 (inglés oficial sherpa-onnx).',
+    isOfficialTarBz2: true,
+    supportsSpanish: false,
+    archiveName: 'sherpa-onnx-pocket-tts-2026-01-26',
+    archiveUrl:
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-2026-01-26.tar.bz2',
+    usesInt8Weights: false,
+  ),
+  sherpaInt8En(
+    id: 'sherpa_int8_en',
+    label: 'Pocket TTS Oficial INT8 (EN · 94 MB)',
+    subtitle: 'Versión compacta oficial de sherpa-onnx (inglés).',
+    isOfficialTarBz2: true,
+    supportsSpanish: false,
+    archiveName: 'sherpa-onnx-pocket-tts-int8-2026-01-26',
+    archiveUrl:
+        'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2',
+    usesInt8Weights: true,
+  ),
+  haexInt8Multi(
+    id: 'haex_int8_multi',
+    label: 'Pocket TTS Multilingüe INT8 (ES + EN)',
+    subtitle: 'Modelo comunitario con soporte nativo para español e inglés.',
+    isOfficialTarBz2: false,
+    supportsSpanish: true,
+    archiveName: 'haex_int8_multi',
+    archiveUrl: '',
+    usesInt8Weights: true,
+  );
+
+  const PocketModelVariant({
+    required this.id,
+    required this.label,
+    required this.subtitle,
+    required this.isOfficialTarBz2,
+    required this.supportsSpanish,
+    required this.archiveName,
+    required this.archiveUrl,
+    required this.usesInt8Weights,
+  });
+
+  final String id;
+  final String label;
+  final String subtitle;
+  final bool isOfficialTarBz2;
+  final bool supportsSpanish;
+  final String archiveName;
+  final String archiveUrl;
+  final bool usesInt8Weights;
+
+  static PocketModelVariant fromId(String? id) {
+    return PocketModelVariant.values.firstWhere(
+      (v) => v.id == id,
+      orElse: () => PocketModelVariant.sherpaFp32En,
+    );
+  }
+}
+
 class PocketModelPaths {
   const PocketModelPaths({
+    required this.variant,
     required this.language,
     required this.rootDir,
     required this.lmMainPath,
@@ -17,6 +85,7 @@ class PocketModelPaths {
     required this.tokenScoresJsonPath,
   });
 
+  final PocketModelVariant variant;
   final String language;
   final String rootDir;
   final String lmMainPath;
@@ -37,8 +106,9 @@ class PocketModelPaths {
       File(tokenScoresJsonPath).existsSync();
 }
 
-/// Manages on-demand download & local storage of INT8 Pocket TTS voice-cloning
-/// model packs (`en` and `es`) from `haex-space/pocket-tts-sherpa-onnx`.
+/// Manages on-demand download & local storage of selectable Pocket TTS
+/// voice-cloning checkpoints (official `k2-fsa/sherpa-onnx` FP32/INT8 English
+/// bundles AND `haex-space/pocket-tts-sherpa-onnx` multilingual ES/EN packs).
 class PocketModelManager {
   PocketModelManager({http.Client? httpClient})
     : _http = httpClient ?? http.Client();
@@ -48,7 +118,7 @@ class PocketModelManager {
   static const _hfBaseUrl =
       'https://huggingface.co/haex-space/pocket-tts-sherpa-onnx/resolve/main';
 
-  static const _requiredFiles = [
+  static const _haexRequiredFiles = [
     'lm_main.int8.onnx',
     'lm_flow.int8.onnx',
     'encoder.onnx',
@@ -63,16 +133,57 @@ class PocketModelManager {
   static String normalizeLanguage(String language) =>
       language.toLowerCase().startsWith('en') ? 'en' : 'es';
 
+  /// Resolves the effective variant for [language]: if the book is Spanish and
+  /// the selected variant is EN-only, automatically uses `haexInt8Multi` for ES.
+  static PocketModelVariant effectiveVariantFor(
+    String language,
+    PocketModelVariant selected,
+  ) {
+    final lang = normalizeLanguage(language);
+    if (lang == 'es' && !selected.supportsSpanish) {
+      return PocketModelVariant.haexInt8Multi;
+    }
+    return selected;
+  }
+
   Future<Directory> _modelsRoot() async {
     final docs = await getApplicationDocumentsDirectory();
     return Directory(p.join(docs.path, 'models', 'pocket_tts'));
   }
 
-  Future<PocketModelPaths> resolvePaths(String language) async {
+  Future<PocketModelPaths> resolvePaths(
+    String language, {
+    PocketModelVariant variant = PocketModelVariant.sherpaFp32En,
+  }) async {
     final lang = normalizeLanguage(language);
+    final eff = effectiveVariantFor(lang, variant);
     final root = await _modelsRoot();
+
+    if (eff.isOfficialTarBz2) {
+      final dir = p.join(root.path, eff.archiveName);
+      final lmMain = eff.usesInt8Weights ? 'lm_main.int8.onnx' : 'lm_main.onnx';
+      final lmFlow = eff.usesInt8Weights ? 'lm_flow.int8.onnx' : 'lm_flow.onnx';
+      final decoder = eff.usesInt8Weights
+          ? 'decoder.int8.onnx'
+          : 'decoder.onnx';
+      return PocketModelPaths(
+        variant: eff,
+        language: 'en',
+        rootDir: dir,
+        lmMainPath: p.join(dir, lmMain),
+        lmFlowPath: p.join(dir, lmFlow),
+        encoderPath: p.join(dir, 'encoder.onnx'),
+        decoderPath: p.join(dir, decoder),
+        textConditionerPath: p.join(dir, 'text_conditioner.onnx'),
+        vocabJsonPath: p.join(dir, 'vocab.json'),
+        tokenScoresJsonPath: p.join(dir, 'token_scores.json'),
+      );
+    }
+
+    // Legacy / multilingual haex-space path (compatible with existing downloads).
     final dir = p.join(root.path, lang);
     return PocketModelPaths(
+      variant: eff,
       language: lang,
       rootDir: dir,
       lmMainPath: p.join(dir, 'lm_main.int8.onnx'),
@@ -85,58 +196,139 @@ class PocketModelManager {
     );
   }
 
-  Future<bool> isModelReady(String language) async {
-    final paths = await resolvePaths(language);
+  Future<bool> isModelReady(
+    String language, {
+    PocketModelVariant variant = PocketModelVariant.sherpaFp32En,
+  }) async {
+    final paths = await resolvePaths(language, variant: variant);
     return paths.exists;
   }
 
   Future<PocketModelPaths> ensureModelReady(
     String language, {
+    PocketModelVariant variant = PocketModelVariant.sherpaFp32En,
     void Function(String status, double? progress)? onProgress,
   }) async {
     final lang = normalizeLanguage(language);
-    final paths = await resolvePaths(lang);
+    final eff = effectiveVariantFor(lang, variant);
+    final paths = await resolvePaths(lang, variant: eff);
     if (paths.exists) return paths;
 
-    final dir = Directory(paths.rootDir);
-    await dir.create(recursive: true);
+    if (eff.isOfficialTarBz2) {
+      return _downloadOfficialTarBz2(eff, paths, onProgress: onProgress);
+    }
+    return _downloadHaexFiles(lang, paths, onProgress: onProgress);
+  }
 
-    final totalFiles = _requiredFiles.length;
-    for (var i = 0; i < totalFiles; i++) {
-      final fileName = _requiredFiles[i];
-      final target = File(p.join(paths.rootDir, fileName));
-      if (target.existsSync() && target.lengthSync() > 0) {
-        continue;
+  Future<PocketModelPaths> _downloadOfficialTarBz2(
+    PocketModelVariant variant,
+    PocketModelPaths paths, {
+    void Function(String status, double? progress)? onProgress,
+  }) async {
+    final root = await _modelsRoot();
+    await root.create(recursive: true);
+
+    final tmpArchive = File(p.join(root.path, '${variant.archiveName}.tar.bz2.part'));
+    if (await tmpArchive.exists()) {
+      await tmpArchive.delete();
+    }
+
+    onProgress?.call('Descargando ${variant.label}...', 0.0);
+    final uri = Uri.parse(variant.archiveUrl);
+    final streamed = await _http
+        .send(http.Request('GET', uri))
+        .timeout(const Duration(minutes: 10));
+    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+      await streamed.stream.drain<void>();
+      throw HttpException(
+        'Error descargando ${variant.label} (HTTP ${streamed.statusCode})',
+        uri: uri,
+      );
+    }
+
+    final totalBytes = streamed.contentLength ?? 0;
+    var receivedBytes = 0;
+    final sink = tmpArchive.openWrite();
+    try {
+      await for (final chunk in streamed.stream) {
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        if (totalBytes > 0) {
+          final frac = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+          final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+          final mbTotal = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+          onProgress?.call(
+            'Descargando ${variant.label} ($mbDone / $mbTotal MB)...',
+            frac * 0.85,
+          );
+        }
       }
+    } finally {
+      await sink.close();
+    }
+
+    onProgress?.call('Descomprimiendo ${variant.label}...', 0.9);
+    await Isolate.run(() => _extractTarBz2Sync(tmpArchive.path, root.path));
+
+    if (await tmpArchive.exists()) {
+      await tmpArchive.delete();
+    }
+
+    if (!paths.exists) {
+      throw StateError(
+        'El paquete ${variant.archiveName} no contiene los archivos ONNX esperados.',
+      );
+    }
+
+    onProgress?.call('${variant.label} listo offline.', 1.0);
+    return paths;
+  }
+
+  Future<PocketModelPaths> _downloadHaexFiles(
+    String lang,
+    PocketModelPaths paths, {
+    void Function(String status, double? progress)? onProgress,
+  }) async {
+    final targetDir = Directory(paths.rootDir);
+    await targetDir.create(recursive: true);
+
+    final totalFiles = _haexRequiredFiles.length;
+    for (var i = 0; i < totalFiles; i++) {
+      final fileName = _haexRequiredFiles[i];
+      final dest = File(p.join(paths.rootDir, fileName));
+      if (dest.existsSync() && dest.lengthSync() > 0) continue;
 
       final url = Uri.parse('$_hfBaseUrl/$lang/$fileName');
+      final part = File('${dest.path}.part');
+      if (part.existsSync()) await part.delete();
+
       onProgress?.call(
-        'Descargando Pocket TTS (${lang.toUpperCase()}) ${i + 1}/$totalFiles: $fileName',
+        'Descargando Pocket Multilingüe (${lang.toUpperCase()}) ${i + 1}/$totalFiles: $fileName...',
         i / totalFiles,
       );
 
       final req = http.Request('GET', url);
-      final resp = await _http.send(req);
-      if (resp.statusCode != 200) {
+      final resp = await _http.send(req).timeout(const Duration(minutes: 10));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        await resp.stream.drain<void>();
         throw HttpException(
-          'No se pudo descargar $fileName (HTTP ${resp.statusCode})',
+          'Error descargando $fileName (HTTP ${resp.statusCode})',
           uri: url,
         );
       }
 
-      final partFile = File('${target.path}.part');
-      final contentLen = resp.contentLength ?? 0;
+      final contentLength = resp.contentLength ?? 0;
       var received = 0;
-      final sink = partFile.openWrite();
+      final sink = part.openWrite();
       try {
         await for (final chunk in resp.stream) {
           sink.add(chunk);
           received += chunk.length;
-          if (contentLen > 0) {
-            final fileFrac = (received / contentLen).clamp(0.0, 1.0);
+          if (contentLength > 0) {
+            final fileFrac = (received / contentLength).clamp(0.0, 1.0);
             final overall = (i + fileFrac) / totalFiles;
             onProgress?.call(
-              'Descargando Pocket TTS (${lang.toUpperCase()}) ${(overall * 100).round()}%',
+              'Descargando Pocket Multilingüe (${lang.toUpperCase()}) ${i + 1}/$totalFiles (${(fileFrac * 100).round()}%)...',
               overall,
             );
           }
@@ -146,24 +338,41 @@ class PocketModelManager {
         await sink.close();
       }
 
-      if (target.existsSync()) {
-        await target.delete();
-      }
-      await partFile.rename(target.path);
+      await part.rename(dest.path);
     }
 
     onProgress?.call(
-      'Pocket TTS (${lang.toUpperCase()}) listo offline.',
+      'Pocket Multilingüe (${lang.toUpperCase()}) listo offline.',
       1.0,
     );
     return paths;
   }
 
-  Future<void> deleteModel(String language) async {
-    final paths = await resolvePaths(language);
+  Future<void> deleteModel(
+    String language, {
+    PocketModelVariant variant = PocketModelVariant.sherpaFp32En,
+  }) async {
+    final paths = await resolvePaths(language, variant: variant);
     final dir = Directory(paths.rootDir);
-    if (dir.existsSync()) {
+    if (await dir.exists()) {
       await dir.delete(recursive: true);
+    }
+  }
+}
+
+void _extractTarBz2Sync(String archivePath, String targetDir) {
+  final compressed = File(archivePath).readAsBytesSync();
+  final tarBytes = BZip2Decoder().decodeBytes(compressed);
+  final archive = TarDecoder().decodeBytes(tarBytes);
+
+  for (final file in archive) {
+    final outPath = p.join(targetDir, file.name);
+    if (file.isFile) {
+      final outFile = File(outPath);
+      outFile.parent.createSync(recursive: true);
+      outFile.writeAsBytesSync(file.content as List<int>, flush: true);
+    } else {
+      Directory(outPath).createSync(recursive: true);
     }
   }
 }

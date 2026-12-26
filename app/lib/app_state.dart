@@ -76,6 +76,7 @@ class ReaderAppState extends ChangeNotifier {
           runtimeManager: this.runtimeManager,
           kokoroModelManager: this.kokoroModelManager,
           pocketModelManager: this.pocketModelManager,
+          pocketModelVariantProvider: () => pocketModelVariant,
         );
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
@@ -123,8 +124,14 @@ class ReaderAppState extends ChangeNotifier {
   double? localModelProgress;
 
   List<VoiceProfileRecord> voiceProfiles = const [];
-  Map<String, bool> pocketModelReady = {'es': false, 'en': false};
-  String? downloadingPocketLang;
+  PocketModelVariant pocketModelVariant = PocketModelVariant.sherpaFp32En;
+  Map<String, bool> pocketModelReady = {
+    'sherpa_fp32_en': false,
+    'sherpa_int8_en': false,
+    'haex_es': false,
+    'haex_en': false,
+  };
+  String? downloadingPocketKey;
   String? pocketModelStatus;
   double? pocketModelProgress;
 
@@ -135,12 +142,12 @@ class ReaderAppState extends ChangeNotifier {
       authConfig = await authService.loadConfig();
       credentials = await authService.loadCredentials();
       localKokoroReady = await kokoroModelManager.isModelReady();
-      pocketModelReady = {
-        'es': await pocketModelManager.isModelReady('es'),
-        'en': await pocketModelManager.isModelReady('en'),
-      };
-      voiceProfiles = await db.listVoiceProfiles();
       final prefs = await db.getAllPrefs();
+      pocketModelVariant = PocketModelVariant.fromId(
+        prefs['pocket_model_variant'],
+      );
+      pocketModelReady = await _probePocketModels();
+      voiceProfiles = await db.listVoiceProfiles();
       appTheme = AppThemeOption.fromId(prefs['app_theme']);
       final savedFont = double.tryParse(prefs['reader_font_size'] ?? '');
       if (savedFont != null) {
@@ -251,13 +258,38 @@ class ReaderAppState extends ChangeNotifier {
     _safeNotify();
   }
 
+  Future<Map<String, bool>> _probePocketModels() async {
+    return {
+      'sherpa_fp32_en': await pocketModelManager.isModelReady(
+        'en',
+        variant: PocketModelVariant.sherpaFp32En,
+      ),
+      'sherpa_int8_en': await pocketModelManager.isModelReady(
+        'en',
+        variant: PocketModelVariant.sherpaInt8En,
+      ),
+      'haex_es': await pocketModelManager.isModelReady(
+        'es',
+        variant: PocketModelVariant.haexInt8Multi,
+      ),
+      'haex_en': await pocketModelManager.isModelReady(
+        'en',
+        variant: PocketModelVariant.haexInt8Multi,
+      ),
+    };
+  }
+
   Future<void> refreshPocketModelStatus() async {
     if (_disposed) return;
-    pocketModelReady = {
-      'es': await pocketModelManager.isModelReady('es'),
-      'en': await pocketModelManager.isModelReady('en'),
-    };
+    pocketModelReady = await _probePocketModels();
     _safeNotify();
+  }
+
+  void setPocketModelVariant(PocketModelVariant variant) {
+    if (pocketModelVariant == variant) return;
+    pocketModelVariant = variant;
+    _safeNotify();
+    unawaited(_persistPref('pocket_model_variant', variant.id));
   }
 
   Future<VoiceProfileRecord> createVoiceProfile(
@@ -358,33 +390,42 @@ class ReaderAppState extends ChangeNotifier {
     await refreshVoiceProfiles();
   }
 
-  Future<void> downloadPocketModel(String language) async {
+  Future<void> downloadPocketModel({
+    required PocketModelVariant variant,
+    String language = 'en',
+  }) async {
     final lang = PocketModelManager.normalizeLanguage(language);
-    if (downloadingPocketLang != null) return;
-    downloadingPocketLang = lang;
-    pocketModelStatus = 'Iniciando descarga Pocket TTS (${lang.toUpperCase()})...';
+    final key = variant.isOfficialTarBz2 ? variant.id : 'haex_$lang';
+    if (downloadingPocketKey != null) return;
+    downloadingPocketKey = key;
+    pocketModelStatus = 'Iniciando descarga ${variant.label}...';
     pocketModelProgress = 0.0;
     _safeNotify();
     try {
       await pocketModelManager.ensureModelReady(
         lang,
+        variant: variant,
         onProgress: (status, progress) {
           pocketModelStatus = status;
           pocketModelProgress = progress;
           _safeNotify();
         },
       );
-      pocketModelReady = {...pocketModelReady, lang: true};
+      pocketModelReady = {...pocketModelReady, key: true};
     } finally {
-      downloadingPocketLang = null;
+      downloadingPocketKey = null;
       _safeNotify();
     }
   }
 
-  Future<void> deletePocketModel(String language) async {
+  Future<void> deletePocketModel({
+    required PocketModelVariant variant,
+    String language = 'en',
+  }) async {
     final lang = PocketModelManager.normalizeLanguage(language);
-    await pocketModelManager.deleteModel(lang);
-    pocketModelReady = {...pocketModelReady, lang: false};
+    final key = variant.isOfficialTarBz2 ? variant.id : 'haex_$lang';
+    await pocketModelManager.deleteModel(lang, variant: variant);
+    pocketModelReady = {...pocketModelReady, key: false};
     pocketModelStatus = null;
     pocketModelProgress = null;
     _safeNotify();

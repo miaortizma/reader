@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:reader/app_state.dart';
+import 'package:reader/core/local_tts/pocket_model_manager.dart';
 import 'package:reader/core/pdf/native_pdf_page_renderer.dart';
 import 'package:reader/core/pdf/pdf_word_layout.dart';
 import 'package:reader/data/db/reader_database.dart';
@@ -12,6 +13,7 @@ import 'package:reader/data/models/book_models.dart';
 import 'package:reader/features/player/pdf_debug_pane.dart';
 import 'package:reader/features/player/player_screen.dart';
 import 'package:reader/features/settings/settings_screen.dart';
+import 'package:reader/features/settings/voice_profiles_sheet.dart';
 import 'package:reader/main.dart';
 import 'package:reader/services/audio_player_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -1994,6 +1996,85 @@ void main() {
           expect(batches[6].pageNumber, 7);
           expect(batches[6].slicingVersion, 'v5-preserve-paragraphs');
 
+          appState.dispose();
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 18: switching voice-cloning model in Gestionar mis voces persists choice and keeps existing voice samples',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final now = DateTime.utc(2026, 12, 26);
+
+          // Pre-populate a saved voice profile with an existing EN sample.
+          final sample = VoiceSampleRecord(
+            id: 'vp-1_en',
+            profileId: 'vp-1',
+            language: 'en',
+            wavPath: '/tmp/my_voice_en.wav',
+            durationSec: 10.5,
+            createdAt: now,
+          );
+          await db.upsertVoiceProfile(
+            VoiceProfileRecord(
+              id: 'vp-1',
+              name: 'Mi Voz Natural',
+              createdAt: now,
+              samples: [sample],
+            ),
+          );
+          await db.upsertVoiceSample(sample);
+
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+          await appState.refreshVoiceProfiles();
+
+          expect(appState.pocketModelVariant, PocketModelVariant.sherpaFp32En);
+          expect(appState.voiceProfiles.length, 1);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: VoiceProfilesScreen(appState: appState),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Existing voice profile and model selector card are both visible.
+          expect(find.text('Mi Voz Natural'), findsOneWidget);
+          expect(
+            find.text('Modelo de clonación (reutiliza tu muestra)'),
+            findsOneWidget,
+          );
+
+          // Open the active model dropdown and switch to Pocket TTS Oficial INT8.
+          await tester.tap(find.byType(DropdownButtonFormField<PocketModelVariant>));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(PocketModelVariant.sherpaInt8En.label).last);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await tester.pumpAndSettle();
+
+          expect(appState.pocketModelVariant, PocketModelVariant.sherpaInt8En);
+          // Persisted in SQLite app_prefs.
+          final prefs = await db.getAllPrefs();
+          expect(
+            prefs['pocket_model_variant'],
+            PocketModelVariant.sherpaInt8En.id,
+          );
+          // Existing voice profile and its recorded sample remain 100% untouched!
+          expect(appState.voiceProfiles.length, 1);
+          expect(appState.voiceProfiles.first.samples.length, 1);
+          expect(
+            appState.voiceProfiles.first.samples.first.wavPath,
+            '/tmp/my_voice_en.wav',
+          );
+
+          await tester.pumpWidget(const SizedBox.shrink());
           appState.dispose();
         });
       },

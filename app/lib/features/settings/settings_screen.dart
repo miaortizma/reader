@@ -594,9 +594,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildVoiceCloningCard(BuildContext context, ColorScheme colorScheme) {
     final profiles = widget.appState.voiceProfiles;
-    final esReady = widget.appState.pocketModelReady['es'] ?? false;
-    final enReady = widget.appState.pocketModelReady['en'] ?? false;
-    final downloadingLang = widget.appState.downloadingPocketLang;
+    final selectedVariant = widget.appState.pocketModelVariant;
+    final downloadingKey = widget.appState.downloadingPocketKey;
+    final activeKey = selectedVariant.isOfficialTarBz2
+        ? selectedVariant.id
+        : 'haex_en';
+    final activeReady = widget.appState.pocketModelReady[activeKey] ?? false;
 
     return Card(
       child: Padding(
@@ -624,10 +627,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(height: 8),
             Text(
               profiles.isEmpty
-                  ? 'Graba 10 segundos de tu voz o importa un archivo WAV. Nunca sale de tu teléfono y funciona 100% offline con Pocket TTS (ES/EN).'
-                  : '${profiles.length} perfil(es) guardado(s) localmente: ${profiles.map((p) => p.name).join(', ')}.',
+                  ? 'Graba 10 segundos de tu voz o importa un archivo WAV. Nunca sale de tu teléfono y puedes probar distintos modelos sin volver a grabar.'
+                  : '${profiles.length} perfil(es) guardado(s): ${profiles.map((p) => p.name).join(', ')}.',
             ),
-            if (downloadingLang != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Modelo activo: ${selectedVariant.label}${activeReady ? ' ✓' : ''}',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: colorScheme.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (downloadingKey != null) ...[
               const SizedBox(height: 12),
               LinearProgressIndicator(
                 value: widget.appState.pocketModelProgress,
@@ -659,86 +670,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     profiles.isEmpty ? 'Grabar mi voz' : 'Gestionar mis voces',
                   ),
                 ),
-                _buildPocketPackButton(
-                  context: context,
-                  lang: 'es',
-                  label: 'Pack ES',
-                  ready: esReady,
-                  downloadingLang: downloadingLang,
-                ),
-                _buildPocketPackButton(
-                  context: context,
-                  lang: 'en',
-                  label: 'Pack EN',
-                  ready: enReady,
-                  downloadingLang: downloadingLang,
+                OutlinedButton.icon(
+                  onPressed: downloadingKey != null
+                      ? null
+                      : () async {
+                          try {
+                            if (activeReady) {
+                              await widget.appState.deletePocketModel(
+                                variant: selectedVariant,
+                                language: 'en',
+                              );
+                            } else {
+                              await widget.appState.downloadPocketModel(
+                                variant: selectedVariant,
+                                language: 'en',
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context)
+                                ..clearSnackBars()
+                                ..showSnackBar(
+                                  SnackBar(content: Text('Error: $e')),
+                                );
+                            }
+                          }
+                        },
+                  icon: Icon(
+                    activeReady ? Icons.check_circle_outline : Icons.download,
+                    size: 18,
+                  ),
+                  label: Text(activeReady ? 'Modelo listo ✓' : 'Descargar modelo'),
                 ),
               ],
             ),
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildPocketPackButton({
-    required BuildContext context,
-    required String lang,
-    required String label,
-    required bool ready,
-    required String? downloadingLang,
-  }) {
-    final busy = downloadingLang != null;
-    if (!ready) {
-      return OutlinedButton.icon(
-        onPressed: busy
-            ? null
-            : () async {
-                try {
-                  await widget.appState.downloadPocketModel(lang);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context)
-                      ..clearSnackBars()
-                      ..showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Modelo Pocket TTS (${lang.toUpperCase()}) listo.',
-                          ),
-                        ),
-                      );
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context)
-                      ..clearSnackBars()
-                      ..showSnackBar(
-                        SnackBar(
-                          content: Text('Error descargando $label: $e'),
-                        ),
-                      );
-                  }
-                }
-              },
-        icon: const Icon(Icons.download, size: 18),
-        label: Text(label),
-      );
-    }
-
-    return OutlinedButton.icon(
-      onPressed: busy
-          ? null
-          : () async {
-              await widget.appState.deletePocketModel(lang);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context)
-                  ..clearSnackBars()
-                  ..showSnackBar(
-                    SnackBar(content: Text('$label eliminado.')),
-                  );
-              }
-            },
-      icon: const Icon(Icons.check_circle_outline, size: 18),
-      label: Text('$label ✓'),
     );
   }
 }
