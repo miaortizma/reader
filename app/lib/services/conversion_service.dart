@@ -51,7 +51,6 @@ class ConversionService {
     LocalKokoroTtsService? localKokoroService,
     PocketModelManager? pocketModelManager,
     LocalPocketTtsService? localPocketService,
-    PocketModelVariant Function()? pocketModelVariantProvider,
     Future<String> Function(String assetPath)? assetLoader,
     Future<Directory> Function()? docsDirProvider,
   }) : _mcp = mcpClient,
@@ -59,8 +58,6 @@ class ConversionService {
        _localKokoroService = localKokoroService ?? LocalKokoroTtsService(),
        _pocketModelManager = pocketModelManager ?? PocketModelManager(),
        _localPocketService = localPocketService ?? LocalPocketTtsService(),
-       _pocketModelVariantProvider =
-           pocketModelVariantProvider ?? (() => PocketModelVariant.sherpaFp32En),
        _assetLoader = assetLoader ?? rootBundle.loadString,
        _docsDirProvider = docsDirProvider ?? getApplicationDocumentsDirectory;
 
@@ -71,7 +68,6 @@ class ConversionService {
   final LocalKokoroTtsService _localKokoroService;
   final PocketModelManager _pocketModelManager;
   final LocalPocketTtsService _localPocketService;
-  final PocketModelVariant Function() _pocketModelVariantProvider;
   final Future<String> Function(String assetPath) _assetLoader;
   final Future<Directory> Function() _docsDirProvider;
 
@@ -515,7 +511,7 @@ tts_runner.synthesize_batch(
         }
         pocketPaths = await _pocketModelManager.ensureModelReady(
           detectedLang,
-          variant: _pocketModelVariantProvider(),
+          variant: PocketModelVariant.fromId(voiceProfile.modelVariant),
           onProgress: (status, _) => _emit(currentBook, status),
         );
       } else {

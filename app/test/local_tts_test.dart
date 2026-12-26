@@ -415,10 +415,38 @@ void main() {
       // 0.5s signal + 60ms leading/trailing edge padding = 0.62s
       expect(prepared.durationSec, closeTo(0.62, 0.03));
       var maxAmp = 0.0;
+      var sum = 0.0;
       for (final s in prepared.samples) {
         if (s.abs() > maxAmp) maxAmp = s.abs();
+        sum += s;
       }
-      expect(maxAmp, closeTo(0.92, 0.03));
+      // Safe -3 dB (~0.71) peak normalization and centered near 0 DC offset.
+      expect(maxAmp, closeTo(0.71, 0.04));
+      expect((sum / prepared.samples.length).abs(), lessThan(0.01));
+    });
+
+    test('prepareReferenceAudio strips DC offset and attenuates stationary background noise floor', () {
+      const sr = 24000;
+      final raw = Float32List(sr * 2);
+      // 0.5s low-level background hiss + DC offset + 1.0s strong speech + 0.5s hiss
+      for (var i = 0; i < raw.length; i++) {
+        final hiss = (i % 7 - 3) * 0.006; // stationary noise floor ~0.012 RMS
+        final speech = (i >= sr ~/ 2 && i < sr * 3 ~/ 2)
+            ? ((i % 40 < 20) ? 0.35 : -0.35) // 600 Hz speech-like tone
+            : 0.0;
+        raw[i] = (0.18 + hiss + speech).clamp(-1.0, 1.0); // +0.18 DC offset!
+      }
+      final prepared = WavUtils.prepareReferenceAudio(
+        DecodedWav(samples: raw, sampleRate: sr),
+        silenceThreshold: 0.005,
+      );
+      var mean = 0.0;
+      for (final s in prepared.samples) {
+        mean += s;
+      }
+      mean /= prepared.samples.length;
+      // DC offset of +0.18 is completely removed.
+      expect(mean.abs(), lessThan(0.01));
     });
 
     test('resolves exact language sample first and falls back cross-lingually', () {

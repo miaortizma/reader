@@ -100,50 +100,162 @@ class WavUtils {
     return DecodedWav(samples: out, sampleRate: sampleRate);
   }
 
-  /// Trims leading/trailing silence and peak-normalizes the clip to `0.92`
-  /// (capped at [maxSeconds]) so Pocket TTS extracts a clean speaker embedding.
+  /// Studio voice-cloning reference preprocessing pipeline (runs transparently
+  /// on BOTH newly recorded and previously saved WAV samples):
+  /// 1. DC offset removal (centers waveform strictly at 0.0)
+  /// 2. 2nd-order Butterworth 80 Hz high-pass filter (removes rumble/hum)
+  /// 3. Gentle adaptive noise-floor attenuation (soft expander, max -10 dB,
+  ///    zero hard-gating artifacts)
+  /// 4. Leading/trailing silence trimming with 60ms padding + 15ms cosine fades
+  /// 5. Safe `-3 dB` (~0.71) peak normalization for Mimi codec headroom
   static DecodedWav prepareReferenceAudio(
     DecodedWav input, {
     double silenceThreshold = 0.015,
-    double maxSeconds = 15.0,
+    double maxSeconds = 10.0,
+    double targetPeak = 0.71,
   }) {
     final samples = input.samples;
-    if (samples.isEmpty || input.sampleRate <= 0) return input;
+    final sr = input.sampleRate;
+    if (samples.isEmpty || sr <= 0) return input;
 
+    // 1) DC offset removal.
+    var mean = 0.0;
+    for (var i = 0; i < samples.length; i++) {
+      mean += samples[i];
+    }
+    mean /= samples.length;
+    final work = Float32List(samples.length);
+    for (var i = 0; i < samples.length; i++) {
+      work[i] = samples[i] - mean;
+    }
+
+    // 2) 2nd-order Butterworth high-pass filter at 80 Hz (Q = 1/sqrt(2)).
+    if (sr >= 8000) {
+      _applyHighPass80HzInPlace(work, sr);
+    }
+
+    // 3) Gentle adaptive noise-floor attenuation (soft downward expander).
+    _applyGentleNoiseFloorReductionInPlace(work, sr);
+
+    // 4) Trim leading/trailing silence with 60ms speech-edge padding.
     var start = 0;
-    while (start < samples.length && samples[start].abs() < silenceThreshold) {
+    while (start < work.length && work[start].abs() < silenceThreshold) {
       start++;
     }
-    var end = samples.length - 1;
-    while (end > start && samples[end].abs() < silenceThreshold) {
+    var end = work.length - 1;
+    while (end > start && work[end].abs() < silenceThreshold) {
       end--;
     }
 
-    // Keep 60ms padding around speech edges.
-    final pad = (input.sampleRate * 0.06).round();
-    start = (start - pad).clamp(0, samples.length - 1);
-    end = (end + pad).clamp(start, samples.length - 1);
+    final pad = (sr * 0.06).round();
+    start = (start - pad).clamp(0, work.length - 1);
+    end = (end + pad).clamp(start, work.length - 1);
 
-    final maxSamples = (input.sampleRate * maxSeconds).round();
+    final maxSamples = (sr * maxSeconds).round();
     final len = (end - start + 1).clamp(0, maxSamples);
     final trimmed = Float32List(len);
 
     var peak = 0.0;
     for (var i = 0; i < len; i++) {
-      final v = samples[start + i];
+      final v = work[start + i];
       trimmed[i] = v;
       final a = v.abs();
       if (a > peak) peak = a;
     }
 
+    // 5) Safe -3 dB peak normalization (max 4x gain so noise isn't amplified).
     if (peak > 0.001) {
-      final gain = (0.92 / peak).clamp(0.5, 4.0);
+      final gain = (targetPeak / peak).clamp(0.4, 4.0);
       for (var i = 0; i < len; i++) {
-        trimmed[i] = (trimmed[i] * gain).clamp(-1.0, 1.0);
+        trimmed[i] = (trimmed[i] * gain).clamp(-0.98, 0.98);
       }
     }
 
-    return DecodedWav(samples: trimmed, sampleRate: input.sampleRate);
+    // 6) Smooth 15ms cosine fade-in / fade-out to prevent boundary clicks.
+    final fadeSamples = math.min((sr * 0.015).round(), len ~/ 4);
+    for (var i = 0; i < fadeSamples; i++) {
+      final w = 0.5 * (1.0 - math.cos(math.pi * i / fadeSamples));
+      trimmed[i] *= w;
+      trimmed[len - 1 - i] *= w;
+    }
+
+    return DecodedWav(samples: trimmed, sampleRate: sr);
+  }
+
+  static void _applyHighPass80HzInPlace(Float32List samples, int sampleRate) {
+    const cutoffHz = 80.0;
+    final w0 = 2.0 * math.pi * cutoffHz / sampleRate;
+    final cosW0 = math.cos(w0);
+    final alpha = math.sin(w0) / (2.0 * math.sqrt1_2);
+
+    final a0 = 1.0 + alpha;
+    final b0 = ((1.0 + cosW0) * 0.5) / a0;
+    final b1 = (-(1.0 + cosW0)) / a0;
+    final b2 = b0;
+    final a1 = (-2.0 * cosW0) / a0;
+    final a2 = (1.0 - alpha) / a0;
+
+    var z1 = 0.0;
+    var z2 = 0.0;
+    for (var i = 0; i < samples.length; i++) {
+      final x = samples[i];
+      final y = b0 * x + z1;
+      z1 = b1 * x - a1 * y + z2;
+      z2 = b2 * x - a2 * y;
+      samples[i] = y;
+    }
+  }
+
+  static void _applyGentleNoiseFloorReductionInPlace(
+    Float32List samples,
+    int sampleRate,
+  ) {
+    final frameLen = math.max(1, (sampleRate * 0.02).round()); // 20ms frames
+    final numFrames = samples.length ~/ frameLen;
+    if (numFrames < 8) return;
+
+    final rmsValues = List<double>.filled(numFrames, 0.0);
+    for (var f = 0; f < numFrames; f++) {
+      var sumSq = 0.0;
+      final base = f * frameLen;
+      for (var j = 0; j < frameLen; j++) {
+        final s = samples[base + j];
+        sumSq += s * s;
+      }
+      rmsValues[f] = math.sqrt(sumSq / frameLen);
+    }
+
+    final sorted = List<double>.of(rmsValues)..sort();
+    final noiseFloor = sorted[(numFrames * 0.15).floor()];
+    final speechRef = sorted[(numFrames * 0.85).floor()];
+    // Skip if recording is already clean (very low noise floor) or lacks speech contrast.
+    if (noiseFloor < 0.002 || speechRef < noiseFloor * 2.2) return;
+
+    final lowThresh = noiseFloor * 1.6;
+    final highThresh = noiseFloor * 2.8;
+    const minGain = 0.32; // Gentle ~-10 dB max attenuation (no hard gate).
+
+    var envGain = 1.0;
+    for (var f = 0; f < numFrames; f++) {
+      final r = rmsValues[f];
+      final double targetGain;
+      if (r <= lowThresh) {
+        targetGain = minGain;
+      } else if (r >= highThresh) {
+        targetGain = 1.0;
+      } else {
+        final t = (r - lowThresh) / (highThresh - lowThresh);
+        targetGain = minGain + (1.0 - minGain) * t;
+      }
+      final base = f * frameLen;
+      final end = math.min(samples.length, base + frameLen);
+      for (var j = base; j < end; j++) {
+        // Smooth per-sample attack/release to prevent zipper clicks.
+        final coeff = targetGain > envGain ? 0.006 : 0.0015;
+        envGain += (targetGain - envGain) * coeff;
+        samples[j] *= envGain;
+      }
+    }
   }
 
   /// Encodes mono `Float32List` samples in `[-1, 1]` to a standard 16-bit PCM WAV.

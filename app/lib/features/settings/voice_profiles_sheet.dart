@@ -294,7 +294,7 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          '100% privado y offline: tus grabaciones de voz se guardan solo en tu teléfono (sin respaldo en la nube). Puedes cambiar el modelo abajo sin volver a grabar tu voz.',
+                          '100% privado y offline: tus grabaciones de voz se guardan solo en tu teléfono (sin respaldo en la nube). Cada perfil elige su propio modelo ONNX sin tener que volver a grabar.',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
@@ -302,8 +302,6 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              _VoiceCloningModelCard(appState: widget.appState),
               const SizedBox(height: 12),
               if (profiles.isEmpty)
                 Card(
@@ -341,9 +339,12 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
               else
                 for (final profile in profiles) ...[
                   _VoiceProfileCard(
+                    appState: widget.appState,
                     profile: profile,
                     busy: _busy,
                     playingSampleId: _playingSampleId,
+                    onChangeModel: (v) =>
+                        widget.appState.updateVoiceProfileModel(profile, v),
                     onRecord: (lang) => _openGuidedRecorder(profile.id, lang),
                     onImportWav: (lang) => _importWavSample(profile.id, lang),
                     onPreview: _togglePreview,
@@ -774,141 +775,6 @@ class _GuidedVoiceRecorderSheetState extends State<_GuidedVoiceRecorderSheet> {
   }
 }
 
-class _VoiceCloningModelCard extends StatelessWidget {
-  const _VoiceCloningModelCard({required this.appState});
-
-  final ReaderAppState appState;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final selected = appState.pocketModelVariant;
-    final downloadingKey = appState.downloadingPocketKey;
-    final busy = downloadingKey != null;
-
-    return Card(
-      key: const ValueKey('voice_cloning_model_card'),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.tune, color: colorScheme.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Modelo de clonación (reutiliza tu muestra)',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Cambia el modelo ONNX aquí para comparar calidad y velocidad sin volver a grabar tu voz.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<PocketModelVariant>(
-              key: ValueKey('pocket_variant_${selected.id}'),
-              initialValue: selected,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Modelo activo',
-                border: OutlineInputBorder(),
-              ),
-              items: PocketModelVariant.values
-                  .map(
-                    (v) => DropdownMenuItem(
-                      value: v,
-                      child: Text(v.label, overflow: TextOverflow.ellipsis),
-                    ),
-                  )
-                  .toList(),
-              onChanged: busy
-                  ? null
-                  : (v) {
-                      if (v != null) appState.setPocketModelVariant(v);
-                    },
-            ),
-            const SizedBox(height: 6),
-            Text(
-              selected.subtitle,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            if (busy) ...[
-              const SizedBox(height: 10),
-              LinearProgressIndicator(value: appState.pocketModelProgress),
-              if (appState.pocketModelStatus != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  appState.pocketModelStatus!,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (selected.isOfficialTarBz2)
-                  _ModelPackChip(
-                    label: selected.usesInt8Weights
-                        ? 'Oficial INT8 (EN)'
-                        : 'Oficial FP32 (EN)',
-                    ready: appState.pocketModelReady[selected.id] ?? false,
-                    busy: busy,
-                    onDownload: () => appState.downloadPocketModel(
-                      variant: selected,
-                      language: 'en',
-                    ),
-                    onDelete: () => appState.deletePocketModel(
-                      variant: selected,
-                      language: 'en',
-                    ),
-                  )
-                else ...[
-                  _ModelPackChip(
-                    label: 'Multilingüe ES',
-                    ready: appState.pocketModelReady['haex_es'] ?? false,
-                    busy: busy,
-                    onDownload: () => appState.downloadPocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'es',
-                    ),
-                    onDelete: () => appState.deletePocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'es',
-                    ),
-                  ),
-                  _ModelPackChip(
-                    label: 'Multilingüe EN',
-                    ready: appState.pocketModelReady['haex_en'] ?? false,
-                    busy: busy,
-                    onDownload: () => appState.downloadPocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'en',
-                    ),
-                    onDelete: () => appState.deletePocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'en',
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _ModelPackChip extends StatelessWidget {
   const _ModelPackChip({
     required this.label,
@@ -955,9 +821,11 @@ class _ModelPackChip extends StatelessWidget {
 
 class _VoiceProfileCard extends StatelessWidget {
   const _VoiceProfileCard({
+    required this.appState,
     required this.profile,
     required this.busy,
     required this.playingSampleId,
+    required this.onChangeModel,
     required this.onRecord,
     required this.onImportWav,
     required this.onPreview,
@@ -966,9 +834,11 @@ class _VoiceProfileCard extends StatelessWidget {
     required this.onDeleteProfile,
   });
 
+  final ReaderAppState appState;
   final VoiceProfileRecord profile;
   final bool busy;
   final String? playingSampleId;
+  final ValueChanged<PocketModelVariant> onChangeModel;
   final ValueChanged<String> onRecord;
   final ValueChanged<String> onImportWav;
   final ValueChanged<VoiceSampleRecord> onPreview;
@@ -978,8 +848,11 @@ class _VoiceProfileCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     final esSample = profile.sampleForLanguage('es');
     final enSample = profile.sampleForLanguage('en');
+    final selected = PocketModelVariant.fromId(profile.modelVariant);
+    final downloading = appState.downloadingPocketKey != null;
 
     return Card(
       child: Padding(
@@ -991,7 +864,7 @@ class _VoiceProfileCard extends StatelessWidget {
               children: [
                 Icon(
                   Icons.record_voice_over,
-                  color: Theme.of(context).colorScheme.primary,
+                  color: colorScheme.primary,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -1007,10 +880,98 @@ class _VoiceProfileCard extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<PocketModelVariant>(
+              key: ValueKey('profile_model_${profile.id}_${selected.id}'),
+              initialValue: selected,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Modelo de clonación para esta voz',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: PocketModelVariant.values
+                  .map(
+                    (v) => DropdownMenuItem(
+                      value: v,
+                      child: Text(v.label, overflow: TextOverflow.ellipsis),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (busy || downloading)
+                  ? null
+                  : (v) {
+                      if (v != null) onChangeModel(v);
+                    },
+            ),
             const SizedBox(height: 4),
             Text(
-              'Puedes grabar una muestra por idioma para mantener tu acento natural en Español e Inglés.',
-              style: Theme.of(context).textTheme.bodySmall,
+              selected.subtitle,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (downloading) ...[
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: appState.pocketModelProgress),
+              if (appState.pocketModelStatus != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  appState.pocketModelStatus!,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (selected.isOfficialTarBz2)
+                  _ModelPackChip(
+                    label: selected.usesInt8Weights
+                        ? 'Oficial INT8 (EN)'
+                        : 'Oficial FP32 (EN)',
+                    ready: appState.pocketModelReady[selected.id] ?? false,
+                    busy: downloading,
+                    onDownload: () => appState.downloadPocketModel(
+                      variant: selected,
+                      language: 'en',
+                    ),
+                    onDelete: () => appState.deletePocketModel(
+                      variant: selected,
+                      language: 'en',
+                    ),
+                  )
+                else ...[
+                  _ModelPackChip(
+                    label: 'Multilingüe ES',
+                    ready: appState.pocketModelReady['haex_es'] ?? false,
+                    busy: downloading,
+                    onDownload: () => appState.downloadPocketModel(
+                      variant: PocketModelVariant.haexInt8Multi,
+                      language: 'es',
+                    ),
+                    onDelete: () => appState.deletePocketModel(
+                      variant: PocketModelVariant.haexInt8Multi,
+                      language: 'es',
+                    ),
+                  ),
+                  _ModelPackChip(
+                    label: 'Multilingüe EN',
+                    ready: appState.pocketModelReady['haex_en'] ?? false,
+                    busy: downloading,
+                    onDownload: () => appState.downloadPocketModel(
+                      variant: PocketModelVariant.haexInt8Multi,
+                      language: 'en',
+                    ),
+                    onDelete: () => appState.deletePocketModel(
+                      variant: PocketModelVariant.haexInt8Multi,
+                      language: 'en',
+                    ),
+                  ),
+                ],
+              ],
             ),
             const Divider(height: 20),
             _LanguageSampleRow(

@@ -2045,30 +2045,30 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Existing voice profile, export WAV button, and model selector card are visible.
+          // Existing voice profile, export WAV button, and per-profile model selector are visible.
           expect(find.text('Mi Voz Natural'), findsOneWidget);
           expect(find.byTooltip('Exportar WAV'), findsOneWidget);
           expect(
-            find.text('Modelo de clonación (reutiliza tu muestra)'),
+            find.text('Modelo de clonación para esta voz'),
             findsOneWidget,
           );
 
-          // Open the active model dropdown and switch to Pocket TTS Oficial INT8.
+          // Open the profile's model dropdown and switch to Pocket TTS Oficial INT8.
           await tester.tap(find.byType(DropdownButtonFormField<PocketModelVariant>));
           await tester.pumpAndSettle();
           await tester.tap(find.text(PocketModelVariant.sherpaInt8En.label).last);
           await Future<void>.delayed(const Duration(milliseconds: 50));
           await tester.pumpAndSettle();
 
-          expect(appState.pocketModelVariant, PocketModelVariant.sherpaInt8En);
-          // Persisted in SQLite app_prefs.
-          final prefs = await db.getAllPrefs();
-          expect(
-            prefs['pocket_model_variant'],
-            PocketModelVariant.sherpaInt8En.id,
-          );
+          // Persisted per-profile in SQLite voice_profiles (not global)!
+          final reloaded = await db.getVoiceProfile('vp-1');
+          expect(reloaded?.modelVariant, PocketModelVariant.sherpaInt8En.id);
           // Existing voice profile and its recorded sample remain 100% untouched!
           expect(appState.voiceProfiles.length, 1);
+          expect(
+            appState.voiceProfiles.first.modelVariant,
+            PocketModelVariant.sherpaInt8En.id,
+          );
           expect(appState.voiceProfiles.first.samples.length, 1);
           expect(
             appState.voiceProfiles.first.samples.first.wavPath,

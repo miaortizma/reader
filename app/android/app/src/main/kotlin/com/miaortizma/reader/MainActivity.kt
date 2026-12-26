@@ -9,6 +9,7 @@ import android.graphics.pdf.PdfRenderer
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -170,6 +171,17 @@ class MainActivity : FlutterActivity() {
         recordExecutor.execute {
             val buffer = ByteArray(minBuf)
             var totalBytes = 0
+            val noiseSuppressor = try {
+                if (NoiseSuppressor.isAvailable()) {
+                    NoiseSuppressor.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
             try {
                 FileOutputStream(outFile).use { fos ->
                     // Reserve 44-byte WAV header; patched on stop.
@@ -189,6 +201,9 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {
                 isRecording.set(false)
             } finally {
+                try {
+                    noiseSuppressor?.release()
+                } catch (_: Exception) {}
                 recorder.release()
             }
         }

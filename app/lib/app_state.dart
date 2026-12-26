@@ -76,7 +76,6 @@ class ReaderAppState extends ChangeNotifier {
           runtimeManager: this.runtimeManager,
           kokoroModelManager: this.kokoroModelManager,
           pocketModelManager: this.pocketModelManager,
-          pocketModelVariantProvider: () => pocketModelVariant,
         );
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
@@ -290,6 +289,16 @@ class ReaderAppState extends ChangeNotifier {
     pocketModelVariant = variant;
     _safeNotify();
     unawaited(_persistPref('pocket_model_variant', variant.id));
+  }
+
+  Future<void> updateVoiceProfileModel(
+    VoiceProfileRecord profile,
+    PocketModelVariant variant,
+  ) async {
+    if (profile.modelVariant == variant.id) return;
+    final updated = profile.copyWith(modelVariant: variant.id);
+    await db.upsertVoiceProfile(updated);
+    await refreshVoiceProfiles();
   }
 
   Future<VoiceProfileRecord> createVoiceProfile(

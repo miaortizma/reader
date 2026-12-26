@@ -707,12 +707,14 @@ class VoiceSampleRecord {
   }
 }
 
-/// Private on-device voice profile with 1 or more per-language WAV samples.
+/// Private on-device voice profile with 1 or more per-language WAV samples
+/// and its own selectable Pocket TTS checkpoint (`modelVariant`).
 class VoiceProfileRecord {
   VoiceProfileRecord({
     required this.id,
     required this.name,
     this.defaultLanguage = 'es',
+    this.modelVariant = 'sherpa_fp32_en',
     this.samples = const [],
     required this.createdAt,
     DateTime? updatedAt,
@@ -721,6 +723,7 @@ class VoiceProfileRecord {
   final String id;
   final String name;
   final String defaultLanguage;
+  final String modelVariant;
   final List<VoiceSampleRecord> samples;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -754,6 +757,7 @@ class VoiceProfileRecord {
   VoiceProfileRecord copyWith({
     String? name,
     String? defaultLanguage,
+    String? modelVariant,
     List<VoiceSampleRecord>? samples,
     DateTime? updatedAt,
   }) {
@@ -761,6 +765,7 @@ class VoiceProfileRecord {
       id: id,
       name: name ?? this.name,
       defaultLanguage: defaultLanguage ?? this.defaultLanguage,
+      modelVariant: modelVariant ?? this.modelVariant,
       samples: samples ?? this.samples,
       createdAt: createdAt,
       updatedAt: updatedAt ?? DateTime.now().toUtc(),
@@ -771,6 +776,7 @@ class VoiceProfileRecord {
     'id': id,
     'name': name,
     'default_language': defaultLanguage,
+    'model_variant': modelVariant,
     'created_at': createdAt.toUtc().toIso8601String(),
     'updated_at': updatedAt.toUtc().toIso8601String(),
   };
@@ -784,6 +790,7 @@ class VoiceProfileRecord {
       id: map['id'] as String,
       name: map['name'] as String? ?? 'Mi voz',
       defaultLanguage: map['default_language'] as String? ?? 'es',
+      modelVariant: map['model_variant'] as String? ?? 'sherpa_fp32_en',
       samples: samples,
       createdAt: DateTime.tryParse(map['created_at'] as String? ?? '') ?? now,
       updatedAt: DateTime.tryParse(map['updated_at'] as String? ?? '') ?? now,

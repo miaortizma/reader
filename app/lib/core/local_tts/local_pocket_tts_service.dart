@@ -192,18 +192,12 @@ void _pocketWorkerEntry(SendPort mainPort) {
       final refPath = message['referenceWavPath'] as String;
       if (cachedRefWav == null || cachedRefPath != refPath) {
         final rawBytes = File(refPath).readAsBytesSync();
-        final trimmed = WavUtils.prepareReferenceAudio(
+        // Transparently runs DC-offset removal, 80 Hz HPF, gentle noise-floor
+        // reduction, silence trimming, cosine fades, and -3 dB normalization on
+        // BOTH newly recorded and previously saved voice samples.
+        cachedRefWav = WavUtils.prepareReferenceAudio(
           WavUtils.decodePcm16Wav(rawBytes),
           maxSeconds: 10.0,
-        );
-        // Scale reference gently to ~0.75 peak so Mimi encoder never clips.
-        final scaled = Float32List(trimmed.samples.length);
-        for (var k = 0; k < trimmed.samples.length; k++) {
-          scaled[k] = (trimmed.samples[k] * 0.82).clamp(-0.95, 0.95);
-        }
-        cachedRefWav = DecodedWav(
-          samples: scaled,
-          sampleRate: trimmed.sampleRate,
         );
         cachedRefPath = refPath;
       }

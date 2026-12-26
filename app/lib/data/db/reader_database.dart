@@ -12,7 +12,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database, this.dbPathOverride}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 9;
+  static const _dbVersion = 10;
 
   Database? _db;
   final String? dbPathOverride;
@@ -59,6 +59,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         }
         if (oldVersion < 9) {
           await _ensureBatchPageColumn(db);
+        }
+        if (oldVersion < 10) {
+          await _ensureVoiceTables(db);
         }
       },
     );
@@ -142,6 +145,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         default_language TEXT NOT NULL DEFAULT 'es',
+        model_variant TEXT NOT NULL DEFAULT 'sherpa_fp32_en',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )
@@ -173,10 +177,18 @@ class ReaderDatabase implements OwnedRuntimeStore {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         default_language TEXT NOT NULL DEFAULT 'es',
+        model_variant TEXT NOT NULL DEFAULT 'sherpa_fp32_en',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )
     ''');
+    final vpCols = await db.rawQuery('PRAGMA table_info(voice_profiles)');
+    final vpNames = vpCols.map((c) => c['name'] as String).toSet();
+    if (!vpNames.contains('model_variant')) {
+      await db.execute(
+        "ALTER TABLE voice_profiles ADD COLUMN model_variant TEXT NOT NULL DEFAULT 'sherpa_fp32_en'",
+      );
+    }
     await db.execute('''
       CREATE TABLE IF NOT EXISTS voice_samples (
         id TEXT PRIMARY KEY,
@@ -646,6 +658,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         default_language TEXT NOT NULL DEFAULT 'es',
+        model_variant TEXT NOT NULL DEFAULT 'sherpa_fp32_en',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       )
