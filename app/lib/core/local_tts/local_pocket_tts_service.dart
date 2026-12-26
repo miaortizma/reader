@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 import 'local_kokoro_tts_service.dart';
+import 'local_pdf_processor.dart';
 import 'pocket_model_manager.dart';
 import 'wav_utils.dart';
 
@@ -94,6 +95,25 @@ class LocalPocketTtsService {
     throw StateError('Error en Pocket TTS local: $err');
   }
 
+  /// Cleans punctuation/quotes and breaks long multi-sentence batches into short
+  /// utterances (<= 115 chars) so Pocket TTS's autoregressive INT8 LM resets its
+  /// KV-cache frequently and never diverges into mid-utterance static/screech.
+  static List<String> preparePocketUtterances(String rawText) {
+    final cleaned = rawText
+        .replaceAll(RegExp(r'[“”«»"]'), '')
+        .replaceAll('’', "'")
+        .replaceAll('‘', "'")
+        .replaceAll(RegExp(r'\s+([,.;:!?])'), r'$1')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return const [];
+    return LocalPdfProcessor.splitIntoTtsChunks(
+      cleaned,
+      maxChars: 115,
+      minChars: 35,
+    );
+  }
+
   void dispose() {
     _workerSendPort?.send({'cmd': 'dispose'});
     _workerIsolate?.kill(priority: Isolate.immediate);
@@ -172,8 +192,18 @@ void _pocketWorkerEntry(SendPort mainPort) {
       final refPath = message['referenceWavPath'] as String;
       if (cachedRefWav == null || cachedRefPath != refPath) {
         final rawBytes = File(refPath).readAsBytesSync();
-        cachedRefWav = WavUtils.prepareReferenceAudio(
+        final trimmed = WavUtils.prepareReferenceAudio(
           WavUtils.decodePcm16Wav(rawBytes),
+          maxSeconds: 10.0,
+        );
+        // Scale reference gently to ~0.75 peak so Mimi encoder never clips.
+        final scaled = Float32List(trimmed.samples.length);
+        for (var k = 0; k < trimmed.samples.length; k++) {
+          scaled[k] = (trimmed.samples[k] * 0.82).clamp(-0.95, 0.95);
+        }
+        cachedRefWav = DecodedWav(
+          samples: scaled,
+          sampleRate: trimmed.sampleRate,
         );
         cachedRefPath = refPath;
       }
@@ -192,24 +222,51 @@ void _pocketWorkerEntry(SendPort mainPort) {
         final rawText = chunkTexts[i].trim();
         if (rawText.isEmpty) continue;
 
-        final startSec = allSamples.length / sampleRate;
-        final audio = tts.generateWithConfig(
-          text: rawText,
-          config: sherpa_onnx.OfflineTtsGenerationConfig(
-            speed: speed,
-            numSteps: 5,
-            referenceAudio: refWav.samples,
-            referenceSampleRate: refWav.sampleRate,
-          ),
+        final utterances = LocalPocketTtsService.preparePocketUtterances(
+          rawText,
         );
+        if (utterances.isEmpty) continue;
 
-        if (audio.sampleRate > 0) {
-          sampleRate = audio.sampleRate;
-        }
-        if (audio.samples.isNotEmpty) {
-          for (var s = 0; s < audio.samples.length; s++) {
-            allSamples.add(audio.samples[s]);
+        final startSec = allSamples.length / sampleRate;
+        var producedAny = false;
+
+        for (var u = 0; u < utterances.length; u++) {
+          final audio = tts.generateWithConfig(
+            text: utterances[u],
+            config: sherpa_onnx.OfflineTtsGenerationConfig(
+              speed: speed,
+              numSteps: 10,
+              referenceAudio: refWav.samples,
+              referenceSampleRate: refWav.sampleRate,
+              extra: const {
+                'max_reference_audio_len': 10.0,
+                'seed': 42,
+              },
+            ),
+          );
+
+          if (audio.sampleRate > 0) {
+            sampleRate = audio.sampleRate;
           }
+          if (audio.samples.isNotEmpty) {
+            producedAny = true;
+            for (var s = 0; s < audio.samples.length; s++) {
+              final sample = audio.samples[s];
+              // Scrub NaN/Inf/runaway spikes from INT8 flow-matching layers.
+              allSamples.add(
+                sample.isFinite ? sample.clamp(-0.95, 0.95) : 0.0,
+              );
+            }
+            if (u < utterances.length - 1) {
+              final shortPause = (sampleRate * 0.16).round();
+              for (var p = 0; p < shortPause; p++) {
+                allSamples.add(0.0);
+              }
+            }
+          }
+        }
+
+        if (producedAny) {
           final endSec = allSamples.length / sampleRate;
           chunkTimings.add({
             'start_sec': startSec,

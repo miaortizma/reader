@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reader/core/local_tts/english_phonemizer.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
+import 'package:reader/core/local_tts/local_pocket_tts_service.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
 import 'package:reader/core/local_tts/wav_utils.dart';
 import 'package:reader/core/pdf/pdf_word_layout.dart';
@@ -484,6 +485,19 @@ void main() {
       );
       expect(good.isAcceptable, isTrue);
       expect(good.warningMessage, isNull);
+    });
+
+    test('preparePocketUtterances strips quotes and splits long dialogue into short stable chunks', () {
+      const text =
+          'The fleet chief said, "Please recite the entirety of your conversation , '
+          'Don\'t omit any details that you can recall. Every word may be important". '
+          'Then the members of the special team left the room one by one.';
+      final utterances = LocalPocketTtsService.preparePocketUtterances(text);
+      expect(utterances.length, greaterThanOrEqualTo(2));
+      for (final u in utterances) {
+        expect(u.contains('"'), isFalse);
+        expect(u.length, lessThanOrEqualTo(145));
+      }
     });
   });
 

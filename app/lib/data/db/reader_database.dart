@@ -312,6 +312,24 @@ class ReaderDatabase implements OwnedRuntimeStore {
     await db.delete('audio_batches', where: 'book_id = ?', whereArgs: [bookId]);
   }
 
+  /// Invalidates ONLY synthesized audio paths/timings for [bookId] (e.g. when
+  /// switching TTS voice or engine), preserving extracted text, chapter/page
+  /// layout, slicing versions, TOC, and reading progress untouched.
+  Future<void> clearAudioForBookPreservingText(String bookId) async {
+    final db = await database;
+    await db.update(
+      'audio_batches',
+      {
+        'local_audio_path': null,
+        'duration_sec': 0.0,
+        'status': 'pending',
+        'chunk_timings_json': '',
+      },
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+    );
+  }
+
   Future<void> deleteBook(String bookId) async {
     final db = await database;
     await _ensureBookmarksTable(db);

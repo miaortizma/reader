@@ -1904,5 +1904,99 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 17: swapping TTS voice invalidates ONLY audio files while preserving TOC, batches, and reading progress',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+          final now = DateTime.utc(2026, 12, 26);
+
+          const toc = [
+            TocEntry(
+              title: 'Chapter 1',
+              level: 0,
+              pageNumber: 1,
+              startBatchIndex: 0,
+              endBatchIndex: 4,
+              source: 'headings',
+            ),
+            TocEntry(
+              title: 'Chapter 2',
+              level: 0,
+              pageNumber: 10,
+              startBatchIndex: 5,
+              endBatchIndex: 9,
+              source: 'headings',
+            ),
+          ];
+          final book = BookRecord(
+            id: 'book-voice-swap',
+            title: 'Voice Swap Test',
+            pdfLocalPath: '/tmp/vs.pdf',
+            language: 'en',
+            ttsEngine: TtsEngineOption.kokoroLocal.id,
+            voice: 'af_heart',
+            status: BookStatus.ready,
+            totalBatches: 10,
+            completedBatches: 10,
+            lastBatchIndex: 6,
+            furthestBatchIndex: 7,
+            tocEntries: toc,
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 10; i++)
+              AudioBatchRecord(
+                bookId: book.id,
+                batchIndex: i,
+                chapterIndex: i < 5 ? 0 : 1,
+                chapterTitle: i < 5 ? 'Chapter 1' : 'Chapter 2',
+                localAudioPath: '/tmp/vs_$i.wav',
+                durationSec: 4.5,
+                status: 'done',
+                previewText: 'Preserved paragraph $i.',
+                pageNumber: i + 1,
+                slicingVersion: 'v5-preserve-paragraphs',
+              ),
+          ]);
+
+          // Swap voice from af_heart -> am_michael
+          final updated = await appState.updateBookSettings(
+            book,
+            language: 'en',
+            engine: TtsEngineOption.kokoroLocal,
+            voice: 'am_michael',
+          );
+
+          // TOC, totalBatches, and reading progress MUST remain 100% intact!
+          expect(updated.voice, 'am_michael');
+          expect(updated.totalBatches, 10);
+          expect(updated.completedBatches, 0);
+          expect(updated.lastBatchIndex, 6);
+          expect(updated.furthestBatchIndex, 7);
+          expect(updated.tocEntries.length, 2);
+
+          // Batches still exist with text, pages, and slicingVersion intact,
+          // while ONLY audio paths/status were cleared!
+          final batches = await db.listBatchesForBook(book.id);
+          expect(batches.length, 10);
+          expect(batches.every((b) => !b.isDone && b.localAudioPath == null), isTrue);
+          expect(batches[6].previewText, 'Preserved paragraph 6.');
+          expect(batches[6].pageNumber, 7);
+          expect(batches[6].slicingVersion, 'v5-preserve-paragraphs');
+
+          appState.dispose();
+        });
+      },
+    );
   });
 }

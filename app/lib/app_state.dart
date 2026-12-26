@@ -919,8 +919,9 @@ class ReaderAppState extends ChangeNotifier {
 
     if (resetAudio && changed) {
       await playerService.clearIfBook(book.id);
-      LocalPdfProcessor.clearCacheForPath(book.pdfLocalPath);
-      await db.deleteBatchesForBook(book.id);
+      // Only invalidate synthesized audio files & batch audio status — preserve
+      // extracted text, TOC, chapters, page numbers, and reading progress!
+      await db.clearAudioForBookPreservingText(book.id);
       try {
         final audioDir = Directory(
           p.join(File(book.pdfLocalPath).parent.path, 'audio'),
@@ -930,10 +931,8 @@ class ReaderAppState extends ChangeNotifier {
         }
       } catch (_) {}
       updated = updated.copyWith(
-        status: BookStatus.queued,
-        totalBatches: 0,
+        status: BookStatus.paused,
         completedBatches: 0,
-        lastBatchIndex: 0,
         lastPositionMs: 0,
       );
     }

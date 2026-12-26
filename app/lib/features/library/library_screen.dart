@@ -654,9 +654,14 @@ class _EditBookSettingsSheetState extends State<_EditBookSettingsSheet> {
       Navigator.of(context).pop();
       if (startAfter) {
         unawaited(
-          widget.appState.startConversion(updated).catchError((Object e) {
-            debugPrint('Conversion error: $e');
-          }),
+          widget.appState
+              .startConversion(
+                updated,
+                startFromBatchIndex: updated.lastBatchIndex,
+              )
+              .catchError((Object e) {
+                debugPrint('Conversion error: $e');
+              }),
         );
       }
     } finally {

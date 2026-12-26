@@ -447,19 +447,18 @@ tts_runner.synthesize_batch(
       }
 
       final existingBatches = await _db.listBatchesForBook(currentBook.id);
-      final hasPopulatedPending =
+      final hasPopulatedBatches =
           existingBatches.isNotEmpty &&
-          existingBatches.any((b) => b.isDone) &&
-          existingBatches.any((b) => !b.isDone && b.fullText.trim().isNotEmpty);
+          existingBatches.any((b) => !b.isDone && b.fullText.trim().isNotEmpty) &&
+          currentBook.tocEntries.isNotEmpty;
 
       final List<AudioBatchRecord> mergedBatches;
       final List<TocEntry> tocEntries;
       final String detectedLang;
 
-      if (hasPopulatedPending) {
-        // Surgical mode (e.g. after single-chapter slicing upgrade): synthesize
-        // directly from the persisted batch plan so untouched chapters keep
-        // their exact audio files and indices.
+      if (hasPopulatedBatches) {
+        // Reuse persisted text batches & TOC (e.g. after voice swap or
+        // single-chapter slicing upgrade) so we never needlessly re-parse the PDF.
         mergedBatches = existingBatches;
         tocEntries = currentBook.tocEntries;
         detectedLang =
