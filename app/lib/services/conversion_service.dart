@@ -272,8 +272,9 @@ pdf_prepare.prepare_pdf_job(
 
       // 5. Synthesize pending batches one by one (progressive playback after batch 0).
       final docsDir = await _docsDirProvider();
+      final colabVoiceKey = currentBook.voiceCacheKey;
       final localAudioDir = Directory(
-        p.join(docsDir.path, 'books', currentBook.id, 'audio'),
+        p.join(docsDir.path, 'books', currentBook.id, 'audio', colabVoiceKey),
       );
       await localAudioDir.create(recursive: true);
 
@@ -344,6 +345,7 @@ tts_runner.synthesize_batch(
           localAudioPath: localAudioFile.path,
           durationSec: durationSec,
           chunkTimings: rawTimings,
+          voiceKey: colabVoiceKey,
         );
 
         completedCount++;
@@ -551,8 +553,9 @@ tts_runner.synthesize_batch(
       await _db.updateBookMetadataPreservingCheckpoint(currentBook);
 
       final docsDir = await _docsDirProvider();
+      final localVoiceKey = currentBook.voiceCacheKey;
       final localAudioDir = Directory(
-        p.join(docsDir.path, 'books', currentBook.id, 'audio'),
+        p.join(docsDir.path, 'books', currentBook.id, 'audio', localVoiceKey),
       );
       await localAudioDir.create(recursive: true);
 
@@ -630,6 +633,7 @@ tts_runner.synthesize_batch(
           localAudioPath: result.outputPath,
           durationSec: result.durationSec,
           chunkTimings: timings,
+          voiceKey: localVoiceKey,
         );
 
         doneIndices.add(targetBatch.batchIndex);

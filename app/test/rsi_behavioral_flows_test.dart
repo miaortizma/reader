@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -2148,6 +2149,113 @@ void main() {
           for (final p in profiles) {
             await db.deleteVoiceProfile(p.id);
           }
+        });
+      },
+    );
+
+    testWidgets(
+      'Flow 20: book retains multiple voices in background cache (Pocket TTS <-> Chatterbox) and restores instantly on switch back',
+      (tester) async {
+        await tester.runAsync(() async {
+          final db = await _openInMemoryDb();
+          final fakePlayer = _FakeAudioPlayer(asyncDelay: Duration.zero);
+          final playerService = AudioPlayerService(db: db, player: fakePlayer);
+          final appState = _BehavioralTestAppState(
+            db: db,
+            playerService: playerService,
+          );
+          final now = DateTime.utc(2026, 12, 26);
+
+          // Create real temporary audio files so File(path).existsSync() passes.
+          final tmpDir = await Directory.systemTemp.createTemp('reader_multivoice_');
+          final albaFiles = [
+            for (var i = 0; i < 3; i++)
+              File('${tmpDir.path}/alba_$i.wav')..writeAsBytesSync([1, 2, 3, 4]),
+          ];
+          final chatterFiles = [
+            for (var i = 0; i < 2; i++)
+              File('${tmpDir.path}/chatter_$i.ogg')..writeAsBytesSync([5, 6, 7, 8]),
+          ];
+
+          final book = BookRecord(
+            id: 'book-multi-voice',
+            title: 'Multi Voice Cache Book',
+            pdfLocalPath: '${tmpDir.path}/book.pdf',
+            language: 'es',
+            ttsEngine: TtsEngineOption.pocketPreset.id,
+            voice: 'alba_casual',
+            status: BookStatus.ready,
+            totalBatches: 3,
+            completedBatches: 3,
+            lastBatchIndex: 1,
+            createdAt: now,
+            updatedAt: now,
+          );
+          await db.upsertBook(book);
+          await db.upsertBatches([
+            for (var i = 0; i < 3; i++)
+              AudioBatchRecord(
+                bookId: book.id,
+                batchIndex: i,
+                chapterIndex: 0,
+                chapterTitle: 'Cap 1',
+                localAudioPath: albaFiles[i].path,
+                durationSec: 5.0 + i,
+                status: 'done',
+                previewText: 'Párrafo $i.',
+              ),
+          ]);
+
+          // 1) Switch from Pocket TTS (Alba) -> Chatterbox (Colab): Alba's 3 batches are snapshotted!
+          final onChatterbox = await appState.updateBookSettings(
+            book,
+            language: 'es',
+            engine: TtsEngineOption.chatterbox,
+            voice: '',
+          );
+          expect(onChatterbox.completedBatches, 0);
+          expect(onChatterbox.ttsEngine, TtsEngineOption.chatterbox.id);
+
+          // Simulate Chatterbox completing batches 0 and 1.
+          for (var i = 0; i < 2; i++) {
+            await db.markBatchCompleted(
+              bookId: book.id,
+              batchIndex: i,
+              localAudioPath: chatterFiles[i].path,
+              durationSec: 6.5,
+              voiceKey: onChatterbox.voiceCacheKey,
+            );
+          }
+
+          // 2) Switch BACK to Pocket TTS (Alba): all 3 Alba batches restore INSTANTLY!
+          final backToAlba = await appState.updateBookSettings(
+            onChatterbox,
+            language: 'es',
+            engine: TtsEngineOption.pocketPreset,
+            voice: 'alba_casual',
+          );
+          expect(backToAlba.completedBatches, 3);
+          expect(backToAlba.status, BookStatus.ready);
+          final restoredAlba = await db.listBatchesForBook(book.id);
+          expect(restoredAlba.every((b) => b.isDone), isTrue);
+          expect(restoredAlba[1].localAudioPath, albaFiles[1].path);
+
+          // 3) Switch BACK to Chatterbox: Chatterbox's 2 .ogg batches restore INSTANTLY!
+          final backToChatter = await appState.updateBookSettings(
+            backToAlba,
+            language: 'es',
+            engine: TtsEngineOption.chatterbox,
+            voice: '',
+          );
+          expect(backToChatter.completedBatches, 2);
+          final restoredChatter = await db.listBatchesForBook(book.id);
+          expect(restoredChatter[0].isDone, isTrue);
+          expect(restoredChatter[0].localAudioPath, chatterFiles[0].path);
+          expect(restoredChatter[1].isDone, isTrue);
+          expect(restoredChatter[2].isDone, isFalse);
+
+          await tmpDir.delete(recursive: true);
+          appState.dispose();
         });
       },
     );

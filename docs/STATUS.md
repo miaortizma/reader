@@ -1,9 +1,10 @@
 # Reader — Project Status
 
-**Current Release:** `v0.8.16` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
+**Current Release:** `v0.8.17` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
 **Primary Platform:** Android (`arm64-v8a`, `minSdk 24`, offline-first Flutter)
 
-## Shipped Capabilities (`v0.8.16`)
+## Shipped Capabilities (`v0.8.17`)
+- **Multi-Voice Background Audio Cache per Book (DB v11):** Synthesized audio is now namespaced per `(engine, voice)` (`audio/<voiceKey>/`) and indexed in `batch_audio_cache`. Switching a book between engines/voices (e.g., **Pocket TTS Expresivo**, **Chatterbox on Colab**, **Mi Voz**, **Kokoro**) snapshots the current voice's completed batches and instantaneously restores any previously generated batches when switching back — zero re-synthesis and zero lost work.
 - **Pocket TTS Expresivo (Offline — Built-in Narrator Voices, No Cloning Required):** Added `TtsEngineOption.pocketPreset` with 4 commercially-licensed (`CC0` / `CC-BY-4.0`) studio narrator presets bundled directly in `app/assets/pocket_voices/` (*Alba*, *Clara*, *Mateo/Bill*, *Arturo/Peter*, 24kHz mono WAV, ~1.34 MB total), automatically using Official FP32 EN for English books and FP32 ES for Spanish books so users get natural emotional prosody without recording their own voice.
 - **Automatic Zero-Loss Split of Legacy Bilingual Voice Profiles:** Any pre-`v0.8.14` voice profile holding both `ES` and `EN` samples automatically splits into two clean single-language profiles (`<Name>` for `ES` + `<Name> (EN)` for `EN`) on first read in `ReaderDatabase.listVoiceProfiles()`, preserving both existing `.wav` recordings untouched.
 - **Single-Language Voice Profiles & Studio UI Polish (*Estudio de Voz*):** Each voice profile is now strictly bound to 1 language (`ES` or `EN`, selected upfront on creation), shows only its single language sample and only models compatible with that language (`Pocket TTS FP32 (ES)` / `Multilingüe INT8` for ES; `Oficial FP32 (EN)` / `Oficial INT8 (EN)` / `Multilingüe INT8` for EN), and features a cleaner studio-grade Material 3 card layout with avatar badges, status pills, and an overflow menu (`Exportar WAV`, `Borrar muestra`, `Eliminar perfil`).

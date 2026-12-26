@@ -982,20 +982,20 @@ class ReaderAppState extends ChangeNotifier {
 
     if (resetAudio && changed) {
       await playerService.clearIfBook(book.id);
-      // Only invalidate synthesized audio files & batch audio status — preserve
-      // extracted text, TOC, chapters, page numbers, and reading progress!
-      await db.clearAudioForBookPreservingText(book.id);
-      try {
-        final audioDir = Directory(
-          p.join(File(book.pdfLocalPath).parent.path, 'audio'),
-        );
-        if (await audioDir.exists()) {
-          await audioDir.delete(recursive: true);
-        }
-      } catch (_) {}
+      // Preserve previously synthesized audio under the old voiceKey and
+      // immediately restore any cached batches for the new voiceKey so users
+      // can freely compare Chatterbox (Colab), Pocket TTS, and Kokoro without
+      // losing already-generated audio!
+      final restoredCount = await db.switchBookVoiceAudioCache(
+        bookId: book.id,
+        oldVoiceKey: book.voiceCacheKey,
+        newVoiceKey: updated.voiceCacheKey,
+      );
       updated = updated.copyWith(
-        status: BookStatus.paused,
-        completedBatches: 0,
+        status: (updated.totalBatches > 0 && restoredCount >= updated.totalBatches)
+            ? BookStatus.ready
+            : BookStatus.paused,
+        completedBatches: restoredCount,
         lastPositionMs: 0,
       );
     }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -12,7 +13,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database, this.dbPathOverride}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 10;
+  static const _dbVersion = 11;
 
   Database? _db;
   final String? dbPathOverride;
@@ -62,6 +63,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         }
         if (oldVersion < 10) {
           await _ensureVoiceTables(db);
+        }
+        if (oldVersion < 11) {
+          await _ensureBatchAudioCacheTable(db);
         }
       },
     );
@@ -163,12 +167,45 @@ class ReaderDatabase implements OwnedRuntimeStore {
         FOREIGN KEY (profile_id) REFERENCES voice_profiles(id) ON DELETE CASCADE
       )
     ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS batch_audio_cache (
+        book_id TEXT NOT NULL,
+        voice_key TEXT NOT NULL,
+        batch_index INTEGER NOT NULL,
+        local_audio_path TEXT NOT NULL,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        chunk_timings_json TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (book_id, voice_key, batch_index),
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      )
+    ''');
   }
 
   bool _checkedProgressColumns = false;
   bool _checkedBookmarksTable = false;
   bool _checkedBatchPageColumn = false;
   bool _checkedVoiceTables = false;
+  bool _checkedBatchAudioCacheTable = false;
+
+  Future<void> _ensureBatchAudioCacheTable(Database db) async {
+    if (_checkedBatchAudioCacheTable) return;
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS batch_audio_cache (
+        book_id TEXT NOT NULL,
+        voice_key TEXT NOT NULL,
+        batch_index INTEGER NOT NULL,
+        local_audio_path TEXT NOT NULL,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        chunk_timings_json TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (book_id, voice_key, batch_index),
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      )
+    ''');
+    _checkedBatchAudioCacheTable = true;
+  }
 
   Future<void> _ensureVoiceTables(Database db) async {
     if (_checkedVoiceTables) return;
@@ -342,9 +379,95 @@ class ReaderDatabase implements OwnedRuntimeStore {
     );
   }
 
+  /// Snapshots all completed audio batches under [oldVoiceKey] into
+  /// `batch_audio_cache`, clears active audio pointers in `audio_batches`, and
+  /// immediately restores any previously synthesized batches cached under
+  /// [newVoiceKey] whose files still exist on disk. Returns the restored count.
+  Future<int> switchBookVoiceAudioCache({
+    required String bookId,
+    required String oldVoiceKey,
+    required String newVoiceKey,
+    bool verifyFilesOnDisk = true,
+  }) async {
+    final db = await database;
+    await _ensureBatchAudioCacheTable(db);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    // 1) Snapshot currently completed batches for oldVoiceKey.
+    final doneRows = await db.query(
+      'audio_batches',
+      columns: [
+        'batch_index',
+        'local_audio_path',
+        'duration_sec',
+        'chunk_timings_json',
+      ],
+      where: "book_id = ? AND status = 'done' AND local_audio_path IS NOT NULL",
+      whereArgs: [bookId],
+    );
+    if (doneRows.isNotEmpty) {
+      final snapBatch = db.batch();
+      for (final row in doneRows) {
+        final path = row['local_audio_path'] as String?;
+        if (path == null || path.isEmpty) continue;
+        snapBatch.insert(
+          'batch_audio_cache',
+          {
+            'book_id': bookId,
+            'voice_key': oldVoiceKey,
+            'batch_index': row['batch_index'] as int,
+            'local_audio_path': path,
+            'duration_sec': ((row['duration_sec'] as num?) ?? 0).toDouble(),
+            'chunk_timings_json': row['chunk_timings_json'] as String? ?? '',
+            'updated_at': nowIso,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await snapBatch.commit(noResult: true);
+    }
+
+    // 2) Reset active audio columns while preserving text, pages, & slicing.
+    await clearAudioForBookPreservingText(bookId);
+
+    // 3) Restore any previously cached audio for newVoiceKey!
+    final cachedRows = await db.query(
+      'batch_audio_cache',
+      where: 'book_id = ? AND voice_key = ?',
+      whereArgs: [bookId, newVoiceKey],
+    );
+    var restoredCount = 0;
+    if (cachedRows.isNotEmpty) {
+      final restoreBatch = db.batch();
+      for (final row in cachedRows) {
+        final path = row['local_audio_path'] as String? ?? '';
+        if (path.isEmpty) continue;
+        if (verifyFilesOnDisk && !File(path).existsSync()) continue;
+        restoreBatch.update(
+          'audio_batches',
+          {
+            'local_audio_path': path,
+            'duration_sec': ((row['duration_sec'] as num?) ?? 0).toDouble(),
+            'status': 'done',
+            'chunk_timings_json': row['chunk_timings_json'] as String? ?? '',
+          },
+          where: 'book_id = ? AND batch_index = ?',
+          whereArgs: [bookId, row['batch_index'] as int],
+        );
+        restoredCount++;
+      }
+      if (restoredCount > 0) {
+        await restoreBatch.commit(noResult: true);
+      }
+    }
+    return restoredCount;
+  }
+
   Future<void> deleteBook(String bookId) async {
     final db = await database;
     await _ensureBookmarksTable(db);
+    await _ensureBatchAudioCacheTable(db);
+    await db.delete('batch_audio_cache', where: 'book_id = ?', whereArgs: [bookId]);
     await db.delete('bookmarks', where: 'book_id = ?', whereArgs: [bookId]);
     await db.delete('audio_batches', where: 'book_id = ?', whereArgs: [bookId]);
     await db.delete('books', where: 'id = ?', whereArgs: [bookId]);
@@ -574,22 +697,39 @@ class ReaderDatabase implements OwnedRuntimeStore {
     required String localAudioPath,
     required double durationSec,
     List<ChunkTiming> chunkTimings = const [],
+    String? voiceKey,
   }) async {
     final db = await database;
+    final timingsJson = chunkTimings.isNotEmpty
+        ? jsonEncode(chunkTimings.map((c) => c.toJson()).toList())
+        : null;
     await db.update(
       'audio_batches',
       {
         'local_audio_path': localAudioPath,
         'duration_sec': durationSec,
         'status': 'done',
-        if (chunkTimings.isNotEmpty)
-          'chunk_timings_json': jsonEncode(
-            chunkTimings.map((c) => c.toJson()).toList(),
-          ),
+        'chunk_timings_json': ?timingsJson,
       },
       where: 'book_id = ? AND batch_index = ?',
       whereArgs: [bookId, batchIndex],
     );
+    if (voiceKey != null && voiceKey.isNotEmpty) {
+      await _ensureBatchAudioCacheTable(db);
+      await db.insert(
+        'batch_audio_cache',
+        {
+          'book_id': bookId,
+          'voice_key': voiceKey,
+          'batch_index': batchIndex,
+          'local_audio_path': localAudioPath,
+          'duration_sec': durationSec,
+          'chunk_timings_json': timingsJson ?? '',
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
   }
 
   // --- OwnedRuntimeStore implementation ---

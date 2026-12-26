@@ -294,6 +294,27 @@ class BookRecord {
 
   bool get hasPlayableAudio => completedBatches > 0;
 
+  /// Stable filesystem-safe cache key identifying an engine + voice combo so
+  /// a single book can retain synthesized audio for multiple voices in parallel
+  /// (e.g. Chatterbox on Colab + Pocket TTS voices + Kokoro) without overwriting.
+  static String buildVoiceCacheKey({
+    required String engineId,
+    required String voice,
+  }) {
+    final e = engineId
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+    final rawV = voice.trim();
+    final v = rawV.isEmpty
+        ? 'default'
+        : rawV.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]+'), '_');
+    return '${e.isEmpty ? 'tts' : e}__$v';
+  }
+
+  String get voiceCacheKey =>
+      buildVoiceCacheKey(engineId: ttsEngine, voice: voice);
+
   BookRecord copyWith({
     String? title,
     String? language,
