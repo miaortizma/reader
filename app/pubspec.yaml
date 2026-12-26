@@ -76,6 +76,10 @@ flutter:
   assets:
     - assets/colab_worker/pdf_prepare.py
     - assets/colab_worker/tts_runner.py
+    - assets/pocket_voices/alba_casual.wav
+    - assets/pocket_voices/alba_calm.wav
+    - assets/pocket_voices/bill_narrator.wav
+    - assets/pocket_voices/peter_deep.wav
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

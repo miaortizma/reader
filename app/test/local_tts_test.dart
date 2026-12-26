@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -578,6 +579,20 @@ void main() {
         PocketModelManager.effectiveVariantFor('es', PocketModelVariant.sherpaInt8En),
         PocketModelVariant.haexInt8Multi,
       );
+    });
+
+    test('TtsEngineOption.pocketPreset bundles valid 24kHz PCM WAV assets for every voice', () {
+      const engine = TtsEngineOption.pocketPreset;
+      expect(engine.isLocal, isTrue);
+      expect(engine.supportsVoiceCloning, isFalse);
+      expect(engine.voices.length, 4);
+      for (final v in engine.voices) {
+        final f = File('assets/pocket_voices/${v.id}.wav');
+        expect(f.existsSync(), isTrue, reason: 'Missing preset WAV: ${f.path}');
+        final decoded = WavUtils.decodePcm16Wav(f.readAsBytesSync());
+        expect(decoded.sampleRate, 24000);
+        expect(decoded.durationSec, greaterThanOrEqualTo(5.0));
+      }
     });
   });
 

@@ -404,7 +404,9 @@ tts_runner.synthesize_batch(
     TtsEngineOption engineOption, {
     int startFromBatchIndex = 0,
   }) async {
-    final isPocket = engineOption == TtsEngineOption.pocketLocal;
+    final isPocketClone = engineOption == TtsEngineOption.pocketLocal;
+    final isPocketPreset = engineOption == TtsEngineOption.pocketPreset;
+    final usesPocket = isPocketClone || isPocketPreset;
     var currentBook = book.copyWith(
       status: BookStatus.preparing,
       clearError: true,
@@ -412,9 +414,11 @@ tts_runner.synthesize_batch(
     await _db.updateBookMetadataPreservingCheckpoint(currentBook);
     _emit(
       currentBook,
-      isPocket
+      isPocketClone
           ? 'Preparando clonación de voz offline (Pocket TTS)...'
-          : 'Verificando modelo local Kokoro-82M INT8...',
+          : isPocketPreset
+              ? 'Preparando voz expresiva offline (Pocket TTS)...'
+              : 'Verificando modelo local Kokoro-82M INT8...',
     );
 
     try {
@@ -423,9 +427,9 @@ tts_runner.synthesize_batch(
       KokoroModelPaths? kokoroPaths;
       PocketModelPaths? pocketPaths;
       VoiceProfileRecord? voiceProfile;
-      VoiceSampleRecord? voiceSample;
+      String? referenceWavPath;
 
-      if (isPocket) {
+      if (isPocketClone) {
         if (currentBook.voice.isNotEmpty) {
           voiceProfile = await _db.getVoiceProfile(currentBook.voice);
         }
@@ -440,7 +444,7 @@ tts_runner.synthesize_batch(
             'No hay una voz clonada configurada. Graba o importa tu voz en Ajustes → Mi Voz (Clonación Offline).',
           );
         }
-      } else {
+      } else if (!isPocketPreset) {
         kokoroPaths = await _kokoroModelManager.ensureModelReady(
           onProgress: (status, _) => _emit(currentBook, status),
         );
@@ -501,17 +505,32 @@ tts_runner.synthesize_batch(
 
       late final String resolvedVoice;
 
-      if (isPocket) {
+      if (isPocketClone) {
         resolvedVoice = voiceProfile!.id;
-        voiceSample = voiceProfile.resolveSampleForLanguage(detectedLang);
+        final voiceSample = voiceProfile.resolveSampleForLanguage(detectedLang);
         if (voiceSample == null || !File(voiceSample.wavPath).existsSync()) {
           throw StateError(
             'El audio de referencia para "${voiceProfile.name}" no existe. Vuelve a grabar tu voz en Ajustes → Mi Voz.',
           );
         }
+        referenceWavPath = voiceSample.wavPath;
         pocketPaths = await _pocketModelManager.ensureModelReady(
           detectedLang,
-          variant: PocketModelVariant.fromId(voiceProfile.modelVariant),
+          variant: PocketModelVariant.resolveForLanguage(
+            voiceProfile.modelVariant,
+            detectedLang,
+          ),
+          onProgress: (status, _) => _emit(currentBook, status),
+        );
+      } else if (isPocketPreset) {
+        final normalized = engineOption.normalizeVoiceId(currentBook.voice);
+        resolvedVoice = normalized.isNotEmpty
+            ? normalized
+            : engineOption.defaultVoiceFor(detectedLang);
+        referenceWavPath = await _ensureBundledPresetWav(resolvedVoice);
+        pocketPaths = await _pocketModelManager.ensureModelReady(
+          detectedLang,
+          variant: PocketModelVariant.defaultForLanguage(detectedLang),
           onProgress: (status, _) => _emit(currentBook, status),
         );
       } else {
@@ -586,11 +605,11 @@ tts_runner.synthesize_batch(
             targetBatch.chapterTitle,
         ];
 
-        final result = isPocket
+        final result = usesPocket
             ? await _localPocketService.synthesizeBatch(
                 modelPaths: pocketPaths!,
                 chunkTexts: chunkTexts,
-                referenceWavPath: voiceSample!.wavPath,
+                referenceWavPath: referenceWavPath!,
                 outputWavPath: outWavPath,
               )
             : await _localKokoroService.synthesizeBatch(
@@ -645,6 +664,22 @@ tts_runner.synthesize_batch(
       _activeBookId = null;
       _priorityBatchIndex = null;
     }
+  }
+
+  Future<String> _ensureBundledPresetWav(String presetId) async {
+    final docsDir = await _docsDirProvider();
+    final presetsDir = Directory(p.join(docsDir.path, 'pocket_presets'));
+    await presetsDir.create(recursive: true);
+    final outFile = File(p.join(presetsDir.path, '$presetId.wav'));
+    if (outFile.existsSync() && outFile.lengthSync() > 44) {
+      return outFile.path;
+    }
+    final data = await rootBundle.load('assets/pocket_voices/$presetId.wav');
+    await outFile.writeAsBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      flush: true,
+    );
+    return outFile.path;
   }
 
   Future<void> _runBootstrap({

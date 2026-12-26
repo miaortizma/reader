@@ -28,6 +28,21 @@ enum TtsEngineOption {
       VoiceOption('bm_george', 'George (Inglés UK — Masculina)'),
     ],
   ),
+  pocketPreset(
+    id: 'pocket_preset',
+    label: 'Pocket TTS Expresivo (Offline)',
+    subtitle: 'Voces de narrador con emoción natural (EN y ES, sin grabar tu voz)',
+    defaultVoiceEs: 'alba_casual',
+    defaultVoiceEn: 'alba_casual',
+    pipPackages: [],
+    isLocal: true,
+    voices: [
+      VoiceOption('alba_casual', 'Alba (Femenina · Expresiva y cálida)'),
+      VoiceOption('alba_calm', 'Clara (Femenina · Serena / Narración)'),
+      VoiceOption('bill_narrator', 'Mateo / Bill (Masculina · Narrador clásico)'),
+      VoiceOption('peter_deep', 'Arturo / Peter (Masculina · Voz profunda)'),
+    ],
+  ),
   pocketLocal(
     id: 'pocket_local',
     label: 'Mi Voz — Pocket TTS (Offline)',
