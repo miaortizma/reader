@@ -730,6 +730,24 @@ class VoiceProfileRecord {
 
   bool get hasAnySample => samples.isNotEmpty;
 
+  /// Canonical single language (`'es'` or `'en'`) for this voice profile.
+  /// For legacy profiles created before 1-language binding, if the profile has
+  /// a single sample recorded in the other language, honor that sample's language.
+  String get effectiveLanguage {
+    final base = defaultLanguage.toLowerCase().startsWith('en') ? 'en' : 'es';
+    if (samples.length == 1) {
+      return samples.first.language.toLowerCase().startsWith('en')
+          ? 'en'
+          : 'es';
+    }
+    return base;
+  }
+
+  /// The single primary sample for this profile's [effectiveLanguage].
+  VoiceSampleRecord? get primarySample =>
+      sampleForLanguage(effectiveLanguage) ??
+      (samples.isNotEmpty ? samples.first : null);
+
   /// Returns the exact sample for [language] (`'es'` or `'en'`), or `null` if
   /// not yet recorded for that language.
   VoiceSampleRecord? sampleForLanguage(String language) {

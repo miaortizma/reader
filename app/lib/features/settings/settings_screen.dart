@@ -594,12 +594,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildVoiceCloningCard(BuildContext context, ColorScheme colorScheme) {
     final profiles = widget.appState.voiceProfiles;
-    final selectedVariant = widget.appState.pocketModelVariant;
     final downloadingKey = widget.appState.downloadingPocketKey;
-    final activeKey = selectedVariant.isOfficialTarBz2
-        ? selectedVariant.id
-        : 'haex_en';
-    final activeReady = widget.appState.pocketModelReady[activeKey] ?? false;
 
     return Card(
       child: Padding(
@@ -610,7 +605,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Row(
               children: [
                 Icon(
-                  Icons.record_voice_over_outlined,
+                  Icons.graphic_eq,
                   color: profiles.isNotEmpty
                       ? colorScheme.primary
                       : colorScheme.outline,
@@ -627,16 +622,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(height: 8),
             Text(
               profiles.isEmpty
-                  ? 'Graba 10 segundos de tu voz o importa un archivo WAV. Nunca sale de tu teléfono y puedes probar distintos modelos sin volver a grabar.'
-                  : '${profiles.length} perfil(es) guardado(s): ${profiles.map((p) => p.name).join(', ')}.',
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Modelo activo: ${selectedVariant.label}${activeReady ? ' ✓' : ''}',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colorScheme.primary,
-                fontWeight: FontWeight.w600,
-              ),
+                  ? 'Crea perfiles de voz en Español o Inglés (1 idioma y su propio modelo ONNX por perfil). 100% local y privado.'
+                  : '${profiles.length} perfil(es): ${profiles.map((p) => '${p.name} (${p.effectiveLanguage.toUpperCase()})').join(', ')}.',
             ),
             if (downloadingKey != null) ...[
               const SizedBox(height: 12),
@@ -652,57 +639,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ],
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            VoiceProfilesScreen(appState: widget.appState),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.mic_none),
-                  label: Text(
-                    profiles.isEmpty ? 'Grabar mi voz' : 'Gestionar mis voces',
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        VoiceProfilesScreen(appState: widget.appState),
                   ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: downloadingKey != null
-                      ? null
-                      : () async {
-                          try {
-                            if (activeReady) {
-                              await widget.appState.deletePocketModel(
-                                variant: selectedVariant,
-                                language: 'en',
-                              );
-                            } else {
-                              await widget.appState.downloadPocketModel(
-                                variant: selectedVariant,
-                                language: 'en',
-                              );
-                            }
-                          } catch (e) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context)
-                                ..clearSnackBars()
-                                ..showSnackBar(
-                                  SnackBar(content: Text('Error: $e')),
-                                );
-                            }
-                          }
-                        },
-                  icon: Icon(
-                    activeReady ? Icons.check_circle_outline : Icons.download,
-                    size: 18,
-                  ),
-                  label: Text(activeReady ? 'Modelo listo ✓' : 'Descargar modelo'),
-                ),
-              ],
+                );
+              },
+              icon: const Icon(Icons.mic_none),
+              label: Text(
+                profiles.isEmpty ? 'Abrir Estudio de Voz' : 'Gestionar mis voces',
+              ),
             ),
           ],
         ),

@@ -64,29 +64,64 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
     final controller = TextEditingController(
       text: widget.appState.voiceProfiles.isEmpty ? 'Mi Voz' : '',
     );
+    var selectedLang = 'es';
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nuevo perfil de voz'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Nombre del perfil',
-            hintText: 'Ej. Mi Voz, Narrador...',
-            border: OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Nuevo perfil de voz'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Nombre del perfil',
+                  hintText: 'Ej. Mi Voz EN, Narrador ES...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Idioma del perfil',
+                style: Theme.of(ctx).textTheme.labelMedium,
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'es', label: Text('Español (ES)')),
+                    ButtonSegment(value: 'en', label: Text('English (EN)')),
+                  ],
+                  selected: {selectedLang},
+                  onSelectionChanged: (vals) {
+                    setDialogState(() => selectedLang = vals.first);
+                  },
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Cada perfil está vinculado a un solo idioma y usa únicamente modelos compatibles con ese idioma.',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Crear'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Crear'),
-          ),
-        ],
       ),
     );
     final name = controller.text.trim();
@@ -94,7 +129,10 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
     if (ok != true || name.isEmpty) return;
 
     try {
-      await widget.appState.createVoiceProfile(name);
+      await widget.appState.createVoiceProfile(
+        name,
+        defaultLanguage: selectedLang,
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -273,7 +311,7 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Mi Voz (Clonación Offline)'),
+            title: const Text('Estudio de Voz'),
           ),
           floatingActionButton: FloatingActionButton.extended(
             onPressed: _busy ? null : _showCreateProfileDialog,
@@ -281,59 +319,87 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
             label: const Text('Nuevo perfil'),
           ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
             children: [
-              Card(
-                color: colorScheme.primaryContainer.withValues(alpha: 0.45),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(Icons.lock_outline, color: colorScheme.primary),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          '100% privado y offline: tus grabaciones de voz se guardan solo en tu teléfono (sin respaldo en la nube). Cada perfil elige su propio modelo ONNX sin tener que volver a grabar.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    ],
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: colorScheme.outlineVariant.withValues(alpha: 0.7),
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              if (profiles.isEmpty)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      children: [
-                        Icon(
-                          Icons.record_voice_over_outlined,
-                          size: 48,
-                          color: colorScheme.primary,
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Aún no has creado un perfil de voz',
-                          style: Theme.of(context).textTheme.titleMedium,
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Te guiaremos con un texto fonéticamente balanceado de ~10 segundos en Español o Inglés para lograr un clonado claro y fiel.',
-                          style: Theme.of(context).textTheme.bodySmall,
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 16),
-                        FilledButton.icon(
-                          onPressed: _showCreateProfileDialog,
-                          icon: const Icon(Icons.add),
-                          label: const Text('Crear mi primer perfil'),
-                        ),
-                      ],
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.verified_user_outlined,
+                      size: 20,
+                      color: colorScheme.primary,
                     ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '100% local y privado · DSP de estudio automático · 1 idioma por perfil',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              if (profiles.isEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 36,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerLowest,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      CircleAvatar(
+                        radius: 32,
+                        backgroundColor: colorScheme.primaryContainer,
+                        child: Icon(
+                          Icons.graphic_eq,
+                          size: 32,
+                          color: colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Crea tu primer perfil de voz',
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Elige Español o Inglés, graba 10 segundos con el guion guiado y escucha tus libros con tu propia voz offline.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton.icon(
+                        onPressed: _showCreateProfileDialog,
+                        icon: const Icon(Icons.add),
+                        label: const Text('Crear perfil de voz'),
+                      ),
+                    ],
                   ),
                 )
               else
@@ -345,14 +411,20 @@ class _VoiceProfilesScreenState extends State<VoiceProfilesScreen> {
                     playingSampleId: _playingSampleId,
                     onChangeModel: (v) =>
                         widget.appState.updateVoiceProfileModel(profile, v),
-                    onRecord: (lang) => _openGuidedRecorder(profile.id, lang),
-                    onImportWav: (lang) => _importWavSample(profile.id, lang),
+                    onRecord: () => _openGuidedRecorder(
+                      profile.id,
+                      profile.effectiveLanguage,
+                    ),
+                    onImportWav: () => _importWavSample(
+                      profile.id,
+                      profile.effectiveLanguage,
+                    ),
                     onPreview: _togglePreview,
                     onExportSample: (s) => _exportWavSample(profile, s),
                     onDeleteSample: (s) => widget.appState.deleteVoiceSample(s),
                     onDeleteProfile: () => _confirmDeleteProfile(profile),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                 ],
             ],
           ),
@@ -775,50 +847,6 @@ class _GuidedVoiceRecorderSheetState extends State<_GuidedVoiceRecorderSheet> {
   }
 }
 
-class _ModelPackChip extends StatelessWidget {
-  const _ModelPackChip({
-    required this.label,
-    required this.ready,
-    required this.busy,
-    required this.onDownload,
-    required this.onDelete,
-  });
-
-  final String label;
-  final bool ready;
-  final bool busy;
-  final Future<void> Function() onDownload;
-  final Future<void> Function() onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    return OutlinedButton.icon(
-      onPressed: busy
-          ? null
-          : () async {
-              try {
-                if (ready) {
-                  await onDelete();
-                } else {
-                  await onDownload();
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context)
-                    ..clearSnackBars()
-                    ..showSnackBar(SnackBar(content: Text('Error: $e')));
-                }
-              }
-            },
-      icon: Icon(
-        ready ? Icons.check_circle_outline : Icons.download,
-        size: 18,
-      ),
-      label: Text(ready ? '$label ✓ (borrar)' : 'Descargar $label'),
-    );
-  }
-}
-
 class _VoiceProfileCard extends StatelessWidget {
   const _VoiceProfileCard({
     required this.appState,
@@ -839,8 +867,8 @@ class _VoiceProfileCard extends StatelessWidget {
   final bool busy;
   final String? playingSampleId;
   final ValueChanged<PocketModelVariant> onChangeModel;
-  final ValueChanged<String> onRecord;
-  final ValueChanged<String> onImportWav;
+  final VoidCallback onRecord;
+  final VoidCallback onImportWav;
   final ValueChanged<VoiceSampleRecord> onPreview;
   final ValueChanged<VoiceSampleRecord> onExportSample;
   final ValueChanged<VoiceSampleRecord> onDeleteSample;
@@ -849,48 +877,221 @@ class _VoiceProfileCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final esSample = profile.sampleForLanguage('es');
-    final enSample = profile.sampleForLanguage('en');
-    final selected = PocketModelVariant.fromId(profile.modelVariant);
+    final textTheme = Theme.of(context).textTheme;
+    final lang = profile.effectiveLanguage;
+    final isEn = lang == 'en';
+    final sample = profile.primarySample;
+    final isPlaying = sample != null && playingSampleId == sample.id;
+
+    final allowedModels = PocketModelVariant.variantsForLanguage(lang);
+    final selected = PocketModelVariant.resolveForLanguage(
+      profile.modelVariant,
+      lang,
+    );
+    final modelKey = selected == PocketModelVariant.haexInt8Multi
+        ? 'haex_$lang'
+        : selected.id;
+    final modelReady = appState.pocketModelReady[modelKey] ?? false;
     final downloading = appState.downloadingPocketKey != null;
+    final isThisDownloading = appState.downloadingPocketKey == modelKey;
 
     return Card(
+      elevation: 0,
+      color: colorScheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.75),
+        ),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Header: Avatar + Name + Language & Readiness pills + Overflow Menu
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  Icons.record_voice_over,
-                  color: colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    profile.name,
-                    style: Theme.of(context).textTheme.titleMedium,
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: colorScheme.primaryContainer,
+                  child: Icon(
+                    Icons.graphic_eq,
+                    size: 20,
+                    color: colorScheme.onPrimaryContainer,
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Eliminar perfil',
-                  onPressed: busy ? null : onDeleteProfile,
-                  icon: const Icon(Icons.delete_outline),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        profile.name,
+                        style: textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          _StatusBadge(
+                            label: isEn ? 'English · EN' : 'Español · ES',
+                            background: colorScheme.secondaryContainer,
+                            foreground: colorScheme.onSecondaryContainer,
+                          ),
+                          _StatusBadge(
+                            label: sample != null
+                                ? '${sample.durationSec.toStringAsFixed(1)}s lista'
+                                : 'Sin muestra',
+                            icon: sample != null
+                                ? Icons.check_circle_outline
+                                : Icons.mic_off_outlined,
+                            background: sample != null
+                                ? colorScheme.primaryContainer
+                                : colorScheme.surfaceContainerHighest,
+                            foreground: sample != null
+                                ? colorScheme.onPrimaryContainer
+                                : colorScheme.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Opciones del perfil',
+                  enabled: !busy,
+                  onSelected: (action) {
+                    switch (action) {
+                      case 'export':
+                        if (sample != null) onExportSample(sample);
+                        break;
+                      case 'delete_sample':
+                        if (sample != null) onDeleteSample(sample);
+                        break;
+                      case 'delete_profile':
+                        onDeleteProfile();
+                        break;
+                    }
+                  },
+                  itemBuilder: (ctx) => [
+                    if (sample != null)
+                      const PopupMenuItem(
+                        value: 'export',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.download_outlined, size: 20),
+                          title: Text('Exportar WAV'),
+                        ),
+                      ),
+                    if (sample != null)
+                      const PopupMenuItem(
+                        value: 'delete_sample',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.audio_file_outlined, size: 20),
+                          title: Text('Borrar muestra'),
+                        ),
+                      ),
+                    PopupMenuItem(
+                      value: 'delete_profile',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          Icons.delete_outline,
+                          size: 20,
+                          color: colorScheme.error,
+                        ),
+                        title: Text(
+                          'Eliminar perfil',
+                          style: TextStyle(color: colorScheme.error),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
+            ),
+
+            const SizedBox(height: 16),
+
+            // Section 1: Voice Sample Controls (single language)
+            Text(
+              'MUESTRA DE VOZ',
+              style: textTheme.labelSmall?.copyWith(
+                letterSpacing: 0.8,
+                color: colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (sample != null)
+                  FilledButton.tonalIcon(
+                    onPressed: busy ? null : () => onPreview(sample),
+                    icon: Icon(
+                      isPlaying ? Icons.stop : Icons.play_arrow,
+                      size: 18,
+                    ),
+                    label: Text(isPlaying ? 'Detener' : 'Escuchar'),
+                  ),
+                if (sample == null)
+                  FilledButton.icon(
+                    onPressed: busy ? null : onRecord,
+                    icon: const Icon(Icons.mic_none, size: 18),
+                    label: const Text('Grabar guiado'),
+                  )
+                else
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : onRecord,
+                    icon: const Icon(Icons.mic_none, size: 18),
+                    label: const Text('Re-grabar'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : onImportWav,
+                  icon: const Icon(Icons.audio_file_outlined, size: 18),
+                  label: const Text('Importar WAV'),
+                ),
+              ],
+            ),
+
+            const Divider(height: 24),
+
+            // Section 2: Language-scoped Voice-Cloning Model Selector
+            Text(
+              'MOTOR DE CLONACIÓN (${lang.toUpperCase()})',
+              style: textTheme.labelSmall?.copyWith(
+                letterSpacing: 0.8,
+                color: colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
             ),
             const SizedBox(height: 8),
             DropdownButtonFormField<PocketModelVariant>(
               key: ValueKey('profile_model_${profile.id}_${selected.id}'),
               initialValue: selected,
               isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Modelo de clonación para esta voz',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
               ),
-              items: PocketModelVariant.values
+              items: allowedModels
                   .map(
                     (v) => DropdownMenuItem(
                       value: v,
@@ -904,120 +1105,71 @@ class _VoiceProfileCard extends StatelessWidget {
                       if (v != null) onChangeModel(v);
                     },
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               selected.subtitle,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              style: textTheme.bodySmall?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
             ),
-            if (downloading) ...[
-              const SizedBox(height: 8),
+            if (isThisDownloading) ...[
+              const SizedBox(height: 10),
               LinearProgressIndicator(value: appState.pocketModelProgress),
               if (appState.pocketModelStatus != null) ...[
                 const SizedBox(height: 4),
                 Text(
                   appState.pocketModelStatus!,
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: textTheme.bodySmall,
                 ),
               ],
             ],
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            const SizedBox(height: 10),
+            Row(
               children: [
-                if (selected.isOfficialTarBz2)
-                  _ModelPackChip(
-                    label: selected.usesInt8Weights
-                        ? 'Oficial INT8 (EN)'
-                        : 'Oficial FP32 (EN)',
-                    ready: appState.pocketModelReady[selected.id] ?? false,
-                    busy: downloading,
-                    onDownload: () => appState.downloadPocketModel(
-                      variant: selected,
-                      language: 'en',
+                if (modelReady) ...[
+                  _StatusBadge(
+                    label: 'Modelo descargado',
+                    icon: Icons.offline_pin_outlined,
+                    background: colorScheme.primaryContainer.withValues(
+                      alpha: 0.65,
                     ),
-                    onDelete: () => appState.deletePocketModel(
-                      variant: selected,
-                      language: 'en',
-                    ),
-                  )
-                else if (selected == PocketModelVariant.kevinFp32Es)
-                  _ModelPackChip(
-                    label: 'FP32 (ES)',
-                    ready: appState.pocketModelReady[selected.id] ?? false,
-                    busy: downloading,
-                    onDownload: () => appState.downloadPocketModel(
-                      variant: selected,
-                      language: 'es',
-                    ),
-                    onDelete: () => appState.deletePocketModel(
-                      variant: selected,
-                      language: 'es',
-                    ),
-                  )
-                else ...[
-                  _ModelPackChip(
-                    label: 'Multilingüe ES',
-                    ready: appState.pocketModelReady['haex_es'] ?? false,
-                    busy: downloading,
-                    onDownload: () => appState.downloadPocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'es',
-                    ),
-                    onDelete: () => appState.deletePocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'es',
-                    ),
+                    foreground: colorScheme.onPrimaryContainer,
                   ),
-                  _ModelPackChip(
-                    label: 'Multilingüe EN',
-                    ready: appState.pocketModelReady['haex_en'] ?? false,
-                    busy: downloading,
-                    onDownload: () => appState.downloadPocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'en',
-                    ),
-                    onDelete: () => appState.deletePocketModel(
-                      variant: PocketModelVariant.haexInt8Multi,
-                      language: 'en',
-                    ),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: downloading
+                        ? null
+                        : () => appState.deletePocketModel(
+                            variant: selected,
+                            language: lang,
+                          ),
+                    icon: const Icon(Icons.delete_outline, size: 16),
+                    label: const Text('Liberar'),
                   ),
-                ],
+                ] else
+                  FilledButton.tonalIcon(
+                    onPressed: downloading
+                        ? null
+                        : () async {
+                            try {
+                              await appState.downloadPocketModel(
+                                variant: selected,
+                                language: lang,
+                              );
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context)
+                                  ..clearSnackBars()
+                                  ..showSnackBar(
+                                    SnackBar(content: Text('Error: $e')),
+                                  );
+                              }
+                            }
+                          },
+                    icon: const Icon(Icons.download, size: 18),
+                    label: const Text('Descargar modelo'),
+                  ),
               ],
-            ),
-            const Divider(height: 20),
-            _LanguageSampleRow(
-              label: 'Español (ES)',
-              sample: esSample,
-              busy: busy,
-              isPlaying: esSample != null && playingSampleId == esSample.id,
-              onRecord: () => onRecord('es'),
-              onImportWav: () => onImportWav('es'),
-              onPreview: esSample == null ? null : () => onPreview(esSample),
-              onExport: esSample == null
-                  ? null
-                  : () => onExportSample(esSample),
-              onDelete: esSample == null
-                  ? null
-                  : () => onDeleteSample(esSample),
-            ),
-            const SizedBox(height: 12),
-            _LanguageSampleRow(
-              label: 'English (EN)',
-              sample: enSample,
-              busy: busy,
-              isPlaying: enSample != null && playingSampleId == enSample.id,
-              onRecord: () => onRecord('en'),
-              onImportWav: () => onImportWav('en'),
-              onPreview: enSample == null ? null : () => onPreview(enSample),
-              onExport: enSample == null
-                  ? null
-                  : () => onExportSample(enSample),
-              onDelete: enSample == null
-                  ? null
-                  : () => onDeleteSample(enSample),
             ),
           ],
         ),
@@ -1026,93 +1178,43 @@ class _VoiceProfileCard extends StatelessWidget {
   }
 }
 
-class _LanguageSampleRow extends StatelessWidget {
-  const _LanguageSampleRow({
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({
     required this.label,
-    required this.sample,
-    required this.busy,
-    required this.isPlaying,
-    required this.onRecord,
-    required this.onImportWav,
-    required this.onPreview,
-    required this.onExport,
-    required this.onDelete,
+    required this.background,
+    required this.foreground,
+    this.icon,
   });
 
   final String label;
-  final VoiceSampleRecord? sample;
-  final bool busy;
-  final bool isPlaying;
-  final VoidCallback onRecord;
-  final VoidCallback onImportWav;
-  final VoidCallback? onPreview;
-  final VoidCallback? onExport;
-  final VoidCallback? onDelete;
+  final Color background;
+  final Color foreground;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(
-              sample != null
-                  ? Icons.check_circle_outline
-                  : Icons.radio_button_unchecked,
-              size: 18,
-              color: sample != null ? colorScheme.primary : colorScheme.outline,
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                sample != null
-                    ? '$label • ${sample!.durationSec.toStringAsFixed(1)}s lista'
-                    : '$label • Sin muestra',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 13, color: foreground),
+            const SizedBox(width: 4),
           ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            FilledButton.tonalIcon(
-              onPressed: busy ? null : onRecord,
-              icon: const Icon(Icons.mic_none, size: 18),
-              label: Text(sample != null ? 'Re-grabar' : 'Grabar guiado'),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: foreground,
+              fontWeight: FontWeight.w600,
             ),
-            OutlinedButton.icon(
-              onPressed: busy ? null : onImportWav,
-              icon: const Icon(Icons.audio_file_outlined, size: 18),
-              label: const Text('Importar WAV'),
-            ),
-            if (onPreview != null)
-              IconButton.outlined(
-                tooltip: isPlaying ? 'Detener' : 'Escuchar muestra',
-                onPressed: busy ? null : onPreview,
-                icon: Icon(isPlaying ? Icons.stop : Icons.play_arrow),
-              ),
-            if (onExport != null)
-              IconButton.outlined(
-                tooltip: 'Exportar WAV',
-                onPressed: busy ? null : onExport,
-                icon: const Icon(Icons.download_outlined, size: 20),
-              ),
-            if (onDelete != null)
-              IconButton(
-                tooltip: 'Borrar muestra',
-                onPressed: busy ? null : onDelete,
-                icon: const Icon(Icons.close, size: 18),
-              ),
-          ],
-        ),
-      ],
+          ),
+        ],
+      ),
     );
   }
 }

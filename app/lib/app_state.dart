@@ -308,15 +308,20 @@ class ReaderAppState extends ChangeNotifier {
   Future<VoiceProfileRecord> createVoiceProfile(
     String name, {
     String defaultLanguage = 'es',
+    PocketModelVariant? modelVariant,
   }) async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError('El nombre del perfil de voz no puede estar vacío.');
     }
+    final lang = PocketModelManager.normalizeLanguage(defaultLanguage);
+    final variant =
+        modelVariant ?? PocketModelVariant.defaultForLanguage(lang);
     final profile = VoiceProfileRecord(
       id: const Uuid().v4(),
       name: trimmed,
-      defaultLanguage: defaultLanguage,
+      defaultLanguage: lang,
+      modelVariant: variant.id,
       createdAt: DateTime.now().toUtc(),
     );
     await db.upsertVoiceProfile(profile);

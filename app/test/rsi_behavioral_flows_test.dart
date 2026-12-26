@@ -2045,17 +2045,24 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Existing voice profile, export WAV button, and per-profile model selector are visible.
+          // Existing voice profile is strictly 1-language (EN), shows its badge & EN-only motor section.
           expect(find.text('Mi Voz Natural'), findsOneWidget);
-          expect(find.byTooltip('Exportar WAV'), findsOneWidget);
-          expect(
-            find.text('Modelo de clonación para esta voz'),
-            findsOneWidget,
-          );
+          expect(find.text('English · EN'), findsOneWidget);
+          expect(find.text('Español · ES'), findsNothing);
+          expect(find.text('MOTOR DE CLONACIÓN (EN)'), findsOneWidget);
 
-          // Open the profile's model dropdown and switch to Pocket TTS Oficial INT8.
+          // Open the overflow menu and verify Exportar WAV is present.
+          await tester.tap(find.byTooltip('Opciones del perfil'));
+          await tester.pumpAndSettle();
+          expect(find.text('Exportar WAV'), findsOneWidget);
+          // Dismiss overflow menu.
+          await tester.tapAt(const Offset(10, 10));
+          await tester.pumpAndSettle();
+
+          // Open the profile's model dropdown: EN profile ONLY lists EN-compatible models (no ES-only FP32).
           await tester.tap(find.byType(DropdownButtonFormField<PocketModelVariant>));
           await tester.pumpAndSettle();
+          expect(find.text(PocketModelVariant.kevinFp32Es.label), findsNothing);
           await tester.tap(find.text(PocketModelVariant.sherpaInt8En.label).last);
           await Future<void>.delayed(const Duration(milliseconds: 50));
           await tester.pumpAndSettle();

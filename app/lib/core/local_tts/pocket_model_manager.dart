@@ -79,6 +79,44 @@ enum PocketModelVariant {
       orElse: () => PocketModelVariant.sherpaFp32En,
     );
   }
+
+  /// Returns only the checkpoints that natively support [language] (`'es'` or `'en'`).
+  static List<PocketModelVariant> variantsForLanguage(String language) {
+    final isEn = language.toLowerCase().startsWith('en');
+    if (isEn) {
+      return const [
+        PocketModelVariant.sherpaFp32En,
+        PocketModelVariant.sherpaInt8En,
+        PocketModelVariant.haexInt8Multi,
+      ];
+    }
+    return const [
+      PocketModelVariant.kevinFp32Es,
+      PocketModelVariant.haexInt8Multi,
+    ];
+  }
+
+  /// Best default FP32 checkpoint for [language] (`'es'` or `'en'`).
+  static PocketModelVariant defaultForLanguage(String language) {
+    final isEn = language.toLowerCase().startsWith('en');
+    return isEn
+        ? PocketModelVariant.sherpaFp32En
+        : PocketModelVariant.kevinFp32Es;
+  }
+
+  /// Ensures [variant] is compatible with [language], falling back to the
+  /// language's default FP32 checkpoint if mismatched.
+  static PocketModelVariant resolveForLanguage(
+    String? id,
+    String language,
+  ) {
+    final allowed = variantsForLanguage(language);
+    final parsed = PocketModelVariant.values.where((v) => v.id == id);
+    if (parsed.isNotEmpty && allowed.contains(parsed.first)) {
+      return parsed.first;
+    }
+    return defaultForLanguage(language);
+  }
 }
 
 class PocketModelPaths {
