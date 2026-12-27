@@ -189,9 +189,14 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
                           final readyProfiles = widget.appState.voiceProfiles
                               .where((p) => p.hasAnySample)
                               .toList();
-                          _selectedVoice = readyProfiles.isNotEmpty
-                              ? readyProfiles.first.id
-                              : '';
+                          final langMatch = readyProfiles.where(
+                            (p) => p.effectiveLanguage == _selectedLanguage,
+                          );
+                          _selectedVoice = langMatch.isNotEmpty
+                              ? langMatch.first.id
+                              : (readyProfiles.isNotEmpty
+                                  ? readyProfiles.first.id
+                                  : '');
                         } else {
                           _selectedVoice = v.normalizeVoiceId(_selectedVoice);
                         }
@@ -280,7 +285,7 @@ class _UploadPdfSheetState extends State<UploadPdfSheet> {
             (profile) => DropdownMenuItem(
               value: profile.id,
               child: Text(
-                '${profile.name} (${profile.samples.map((s) => s.language.toUpperCase()).join(' · ')})',
+                '${profile.name} (${profile.effectiveLanguage.toUpperCase()})',
                 overflow: TextOverflow.ellipsis,
               ),
             ),

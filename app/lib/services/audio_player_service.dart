@@ -167,15 +167,31 @@ class AudioPlayerService {
           incomingById[b.batchIndex]!.localAudioPath != b.localAudioPath,
     );
     if (invalidated) {
-      // Pause before reloading an invalidated playlist (e.g. after single-chapter
-      // reprocessing) so ExoPlayer never jumps to and plays batch 0 unexpectedly.
+      // Preserve the currently playing batchIndex if it still exists in the
+      // reloaded playlist so single-chapter reprocessing never unexpectedly
+      // jumps the listener back to batch 0.
+      final prevPlaylistIdx = _player.currentIndex;
+      final prevBatchId = (prevPlaylistIdx != null &&
+              prevPlaylistIdx >= 0 &&
+              prevPlaylistIdx < _loadedBatches.length)
+          ? _loadedBatches[prevPlaylistIdx].batchIndex
+          : null;
+      final preservedIdx = prevBatchId == null
+          ? -1
+          : playable.indexWhere((b) => b.batchIndex == prevBatchId);
+
+      // Pause before reloading an invalidated playlist so ExoPlayer never
+      // resumes playback unexpectedly on a replaced source.
       try {
         await _player.pause();
       } catch (_) {}
       final sources = playable
           .map((b) => AudioSource.file(b.localAudioPath!, tag: b))
           .toList();
-      await _player.setAudioSources(sources, initialIndex: 0);
+      await _player.setAudioSources(
+        sources,
+        initialIndex: preservedIdx >= 0 ? preservedIdx : 0,
+      );
       _loadedBatches = playable;
       return;
     }

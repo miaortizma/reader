@@ -125,7 +125,8 @@ enum TtsEngineOption {
 
   String normalizeVoiceId(String voice) {
     final trimmed = voice.trim();
-    return voices.any((v) => v.id == trimmed) ? trimmed : '';
+    if (voices.any((v) => v.id == trimmed)) return trimmed;
+    return voices.isNotEmpty ? voices.first.id : '';
   }
 
   String defaultVoiceFor(String language) =>
