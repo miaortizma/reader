@@ -362,6 +362,82 @@ void main() {
       expect(match.activeWordBox?.normTop, 0.1);
     });
 
+    test('detects cross-page spillover on Page N and aligns continuation suffix on Page N+1', () {
+      const spoken = [
+        'The', 'expedition', 'crossed', 'the', 'frozen', 'river',
+        'while', 'bright', 'stars', 'vanished', 'behind', 'the', 'ridge.',
+      ];
+      // Page 10 ends with the first 6 words of the cross-page sentence.
+      const page10 = PdfPageWordLayout(
+        pageIndex: 9,
+        pageWidth: 612,
+        pageHeight: 792,
+        words: [
+          PdfWordBox(text: 'Earlier', normLeft: 0.1, normTop: 0.2, normWidth: 0.1, normHeight: 0.02),
+          PdfWordBox(text: 'paragraph.', normLeft: 0.21, normTop: 0.2, normWidth: 0.12, normHeight: 0.02),
+          PdfWordBox(text: 'The', normLeft: 0.1, normTop: 0.88, normWidth: 0.05, normHeight: 0.02),
+          PdfWordBox(text: 'expedition', normLeft: 0.16, normTop: 0.88, normWidth: 0.12, normHeight: 0.02),
+          PdfWordBox(text: 'crossed', normLeft: 0.29, normTop: 0.88, normWidth: 0.09, normHeight: 0.02),
+          PdfWordBox(text: 'the', normLeft: 0.39, normTop: 0.88, normWidth: 0.04, normHeight: 0.02),
+          PdfWordBox(text: 'frozen', normLeft: 0.44, normTop: 0.88, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'river', normLeft: 0.53, normTop: 0.88, normWidth: 0.07, normHeight: 0.02),
+        ],
+      );
+      // Page 11 starts with a running header + the remaining 7 words of the sentence!
+      const page11 = PdfPageWordLayout(
+        pageIndex: 10,
+        pageWidth: 612,
+        pageHeight: 792,
+        words: [
+          PdfWordBox(text: 'RunningHeader', normLeft: 0.4, normTop: 0.04, normWidth: 0.2, normHeight: 0.02),
+          PdfWordBox(text: 'while', normLeft: 0.1, normTop: 0.12, normWidth: 0.07, normHeight: 0.02),
+          PdfWordBox(text: 'bright', normLeft: 0.18, normTop: 0.12, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'stars', normLeft: 0.27, normTop: 0.12, normWidth: 0.07, normHeight: 0.02),
+          PdfWordBox(text: 'vanished', normLeft: 0.35, normTop: 0.12, normWidth: 0.1, normHeight: 0.02),
+          PdfWordBox(text: 'behind', normLeft: 0.46, normTop: 0.12, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'the', normLeft: 0.55, normTop: 0.12, normWidth: 0.04, normHeight: 0.02),
+          PdfWordBox(text: 'ridge.', normLeft: 0.60, normTop: 0.12, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'Next', normLeft: 0.1, normTop: 0.25, normWidth: 0.06, normHeight: 0.02),
+          PdfWordBox(text: 'chapter.', normLeft: 0.17, normTop: 0.25, normWidth: 0.1, normHeight: 0.02),
+        ],
+      );
+
+      // 1) Reading word 4 ("frozen") on Page 10 -> highlighted on Page 10, not past page end.
+      final m10Before = PdfKaraokeAligner.align(
+        layout: page10,
+        spokenWords: spoken,
+        activeWordIndex: 4,
+      );
+      expect(m10Before.activeWordBox?.text, 'frozen');
+      expect(m10Before.isActiveWordPastPageEnd, isFalse);
+
+      // 2) Reading word 8 ("stars") -> crosses past end of Page 10!
+      final m10Past = PdfKaraokeAligner.align(
+        layout: page10,
+        spokenWords: spoken,
+        activeWordIndex: 8,
+      );
+      expect(m10Past.isActiveWordPastPageEnd, isTrue);
+
+      // 3) On Page 11, continuation aligner matches the top-of-page-11 suffix and highlights "stars"!
+      final m11Active = PdfKaraokeAligner.align(
+        layout: page11,
+        spokenWords: spoken,
+        activeWordIndex: 8,
+      );
+      expect(m11Active.sentenceBoxes.length, 7);
+      expect(m11Active.activeWordBox?.text, 'stars');
+      expect(m11Active.isActiveWordBeforePageStart, isFalse);
+
+      // 4) Rewinding to word 3 ("the" on Page 10) while viewing Page 11 flags flip-back!
+      final m11Rewind = PdfKaraokeAligner.align(
+        layout: page11,
+        spokenWords: spoken,
+        activeWordIndex: 3,
+      );
+      expect(m11Rewind.isActiveWordBeforePageStart, isTrue);
+    });
+
     test('LocalBatch.previewText never truncates sentences longer than 140 chars', () {
       const longText =
           'The Earth Security Force and the droplets had made every effort to seek him out and kill him, '

@@ -43,6 +43,10 @@ class PdfKaraokeMatch {
   const PdfKaraokeMatch({
     required this.sentenceBoxes,
     required this.activeWordBox,
+    this.matchedSpokenStart = -1,
+    this.matchedSpokenEnd = -1,
+    this.isActiveWordPastPageEnd = false,
+    this.isActiveWordBeforePageStart = false,
   });
 
   static const empty = PdfKaraokeMatch(
@@ -52,6 +56,18 @@ class PdfKaraokeMatch {
 
   final List<PdfWordBox> sentenceBoxes;
   final PdfWordBox? activeWordBox;
+
+  /// First and last indices in `spokenWords` that matched on this PDF page.
+  final int matchedSpokenStart;
+  final int matchedSpokenEnd;
+
+  /// True when the spoken fragment starts near the bottom of this page and
+  /// `activeWordIndex` has moved past the last word on this page onto page N+1.
+  final bool isActiveWordPastPageEnd;
+
+  /// True when this page displays the continuation (page N+1) of a cross-page
+  /// fragment and `activeWordIndex` rewound back before the first word on page N+1.
+  final bool isActiveWordBeforePageStart;
 }
 
 /// Abstracts word-box extraction from a PDF page so widget tests can inject
@@ -245,7 +261,16 @@ class PdfKaraokeAligner {
     if (bestStart < 0 ||
         bestScore <= 0 ||
         bestMatchedCount < minRequiredMatches) {
-      return PdfKaraokeMatch.empty;
+      // Cross-page continuation fallback: when a fragment started at the bottom
+      // of page N and spilled onto the top of page N+1, word 0 is on page N, so
+      // anchor the continuation suffix against the top of this page!
+      return _alignContinuationSuffix(
+        pageWords: pageWords,
+        pageNorm: pageNorm,
+        spokenNorm: spokenNorm,
+        nonEmptySpoken: nonEmptySpoken,
+        activeWordIndex: activeWordIndex,
+      );
     }
 
     // Expand full sentence span from bestStart across all spoken words.
@@ -272,6 +297,23 @@ class PdfKaraokeAligner {
             : bestSpanEnd)
         .clamp(bestStart + 1, pageWords.length);
     final sentenceBoxes = pageWords.sublist(bestStart, spanEnd);
+    final matchedStartSpoken =
+        matchedPairs.isNotEmpty ? matchedPairs.first.$1 : 0;
+    final matchedEndSpoken = matchedPairs.isNotEmpty
+        ? matchedPairs.last.$1
+        : (nonEmptySpoken.length - 1);
+
+    // Detect spillover onto Page N+1: the matched span ends near the bottom of
+    // this page, significant spoken words remain unmatched, and the active word
+    // has crossed past the last matched word on this page.
+    final lastMatchedPageIdx =
+        matchedPairs.isNotEmpty ? matchedPairs.last.$2 : (spanEnd - 1);
+    final remainingPageWords = pageWords.length - 1 - lastMatchedPageIdx;
+    final remainingSpokenWords = nonEmptySpoken.last - matchedEndSpoken;
+    final spillsToNextPage =
+        remainingPageWords <= 14 && remainingSpokenWords >= 2;
+    final isPastPageEnd =
+        spillsToNextPage && activeWordIndex > matchedEndSpoken;
 
     // Resolve the exact active word box (or proportional fallback within span).
     PdfWordBox? activeBox;
@@ -297,6 +339,142 @@ class PdfKaraokeAligner {
     return PdfKaraokeMatch(
       sentenceBoxes: sentenceBoxes,
       activeWordBox: activeBox,
+      matchedSpokenStart: matchedStartSpoken,
+      matchedSpokenEnd: matchedEndSpoken,
+      isActiveWordPastPageEnd: isPastPageEnd,
+    );
+  }
+
+  /// Matches the trailing continuation of a cross-page spoken fragment against
+  /// the top of page N+1 (skipping any short running header on page N+1).
+  static PdfKaraokeMatch _alignContinuationSuffix({
+    required List<PdfWordBox> pageWords,
+    required List<String> pageNorm,
+    required List<String> spokenNorm,
+    required List<int> nonEmptySpoken,
+    required int activeWordIndex,
+  }) {
+    if (nonEmptySpoken.length < 3 || pageNorm.isEmpty) {
+      return PdfKaraokeMatch.empty;
+    }
+
+    final maxTopPageIdx = pageNorm.length < 36 ? pageNorm.length : 36;
+    var bestScore = -999999;
+    var bestMatchedCount = 0;
+    var bestPStart = -1;
+    var bestSIdxPos = -1;
+
+    // Try anchoring suffixes starting from spoken token 1..N-2 against the top
+    // of this page.
+    for (var sPos = 1; sPos < nonEmptySpoken.length - 1; sPos++) {
+      final firstTok = spokenNorm[nonEmptySpoken[sPos]];
+      final remainingSpoken = nonEmptySpoken.length - sPos;
+      final probeLen = remainingSpoken.clamp(1, 14);
+
+      for (var pStart = 0; pStart < maxTopPageIdx; pStart++) {
+        if (_tokenMatchQuality(pageNorm, pStart, firstTok) == 0) continue;
+
+        var score = 0;
+        var matchedCount = 0;
+        var pCursor = pStart;
+        for (var k = 0; k < probeLen && pCursor < pageNorm.length; k++) {
+          final target = spokenNorm[nonEmptySpoken[sPos + k]];
+          var matched = false;
+          for (var look = 0; look < 3 && pCursor + look < pageNorm.length; look++) {
+            final quality = _tokenMatchQuality(pageNorm, pCursor + look, target);
+            if (quality > 0) {
+              score += quality + (look == 0 ? 2 : -2 * look);
+              matchedCount++;
+              pCursor = pCursor + look + 1;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            score -= 2;
+            pCursor++;
+          }
+        }
+        // Mildly prefer matches closer to the very top of page N+1.
+        score -= (pStart ~/ 8);
+        if (score > bestScore ||
+            (score == bestScore && matchedCount > bestMatchedCount)) {
+          bestScore = score;
+          bestMatchedCount = matchedCount;
+          bestPStart = pStart;
+          bestSIdxPos = sPos;
+        }
+      }
+    }
+
+    if (bestPStart < 0 || bestSIdxPos < 0 || bestScore <= 0) {
+      return PdfKaraokeMatch.empty;
+    }
+    final remLen = (nonEmptySpoken.length - bestSIdxPos).clamp(1, 14);
+    final minReq = remLen >= 3 ? 3 : remLen;
+    if (bestMatchedCount < minReq) {
+      return PdfKaraokeMatch.empty;
+    }
+
+    final startSpokenIdx = nonEmptySpoken[bestSIdxPos];
+    final matchedPairs = <(int spokenIdx, int pageIdx)>[];
+    var pCursor = bestPStart;
+    for (var sIdx = startSpokenIdx;
+        sIdx < spokenNorm.length && pCursor < pageNorm.length;
+        sIdx++) {
+      final target = spokenNorm[sIdx];
+      if (target.isEmpty) continue;
+      var found = -1;
+      for (var look = 0; look < 4 && pCursor + look < pageNorm.length; look++) {
+        if (_tokenMatchQuality(pageNorm, pCursor + look, target) > 0) {
+          found = pCursor + look;
+          break;
+        }
+      }
+      if (found >= 0) {
+        matchedPairs.add((sIdx, found));
+        pCursor = found + 1;
+      }
+    }
+    if (matchedPairs.isEmpty) return PdfKaraokeMatch.empty;
+
+    final spanEnd = (matchedPairs.last.$2 + 1).clamp(
+      bestPStart + 1,
+      pageWords.length,
+    );
+    final sentenceBoxes = pageWords.sublist(bestPStart, spanEnd);
+    final matchedStart = matchedPairs.first.$1;
+    final matchedEnd = matchedPairs.last.$1;
+    final isBeforeStart = activeWordIndex < matchedStart;
+
+    final remainingPageWords = pageWords.length - 1 - matchedPairs.last.$2;
+    final remainingSpokenWords = nonEmptySpoken.last - matchedEnd;
+    final isPastPageEnd =
+        remainingPageWords <= 14 &&
+        remainingSpokenWords >= 2 &&
+        activeWordIndex > matchedEnd;
+
+    PdfWordBox? activeBox;
+    if (!isBeforeStart) {
+      for (final (sIdx, pIdx) in matchedPairs) {
+        if (sIdx == activeWordIndex) {
+          activeBox = pageWords[pIdx];
+          break;
+        }
+        if (sIdx < activeWordIndex) {
+          activeBox = pageWords[pIdx];
+        }
+      }
+      activeBox ??= sentenceBoxes.first;
+    }
+
+    return PdfKaraokeMatch(
+      sentenceBoxes: sentenceBoxes,
+      activeWordBox: activeBox,
+      matchedSpokenStart: matchedStart,
+      matchedSpokenEnd: matchedEnd,
+      isActiveWordPastPageEnd: isPastPageEnd,
+      isActiveWordBeforePageStart: isBeforeStart,
     );
   }
 

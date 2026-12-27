@@ -1,9 +1,10 @@
 # Reader — Project Status
 
-**Current Release:** `v0.8.17` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
+**Current Release:** `v0.8.18` (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite)  
 **Primary Platform:** Android (`arm64-v8a`, `minSdk 24`, offline-first Flutter)
 
-## Shipped Capabilities (`v0.8.17`)
+## Shipped Capabilities (`v0.8.18`)
+- **Cross-Page PDF Karaoke Sync, Mid-Batch Auto-Flip, Edge Tap-to-Jump & Word-Level Progress (1 Decimal):** Fixed all cross-page PDF fragment bugs: `PdfKaraokeAligner` detects spillover past the bottom of Page `N` and aligns continuation suffixes at the top of Page `N+1`; `PdfDebugPane` automatically flips mid-batch from Page `N` → `N+1` (and flips back on rewind) without flashing stale highlights; `_handlePdfTap` includes both `pageNumber - 1` trailing batches and `pageNumber + 1` leading batches with contiguous bigram scoring; and the bottom player progress indicator now tracks live word-level progress to 1 decimal place (e.g., `14.3% leído`).
 - **Multi-Voice Background Audio Cache per Book (DB v11):** Synthesized audio is now namespaced per `(engine, voice)` (`audio/<voiceKey>/`) and indexed in `batch_audio_cache`. Switching a book between engines/voices (e.g., **Pocket TTS Expresivo**, **Chatterbox on Colab**, **Mi Voz**, **Kokoro**) snapshots the current voice's completed batches and instantaneously restores any previously generated batches when switching back — zero re-synthesis and zero lost work.
 - **Pocket TTS Expresivo (Offline — Built-in Narrator Voices, No Cloning Required):** Added `TtsEngineOption.pocketPreset` with 4 commercially-licensed (`CC0` / `CC-BY-4.0`) studio narrator presets bundled directly in `app/assets/pocket_voices/` (*Alba*, *Clara*, *Mateo/Bill*, *Arturo/Peter*, 24kHz mono WAV, ~1.34 MB total), automatically using Official FP32 EN for English books and FP32 ES for Spanish books so users get natural emotional prosody without recording their own voice.
 - **Automatic Zero-Loss Split of Legacy Bilingual Voice Profiles:** Any pre-`v0.8.14` voice profile holding both `ES` and `EN` samples automatically splits into two clean single-language profiles (`<Name>` for `ES` + `<Name> (EN)` for `EN`) on first read in `ReaderDatabase.listVoiceProfiles()`, preserving both existing `.wav` recordings untouched.

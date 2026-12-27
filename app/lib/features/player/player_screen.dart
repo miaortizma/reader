@@ -70,6 +70,10 @@ class PlayerScreen extends StatefulWidget {
 class _PlayerScreenState extends State<PlayerScreen>
     with WidgetsBindingObserver {
   List<AudioBatchRecord> _batches = const [];
+  List<AudioBatchRecord>? _wordCacheBatchesRef;
+  List<int> _wordCounts = const [];
+  List<int> _wordPrefixSums = const [];
+  int _totalBookWords = 0;
   List<TocEntry> _tocEntries = const [];
   List<BookmarkRecord> _bookmarks = const [];
   bool _loading = true;
@@ -1293,27 +1297,57 @@ class _PlayerScreenState extends State<PlayerScreen>
     final onSamePage = _batches
         .where((b) => _resolvePdfPageForBatch(b) == pageNumber)
         .toList();
+    // Cross-page sentences can spill from the bottom of pageNumber - 1 onto the
+    // top of pageNumber, or start near the bottom of pageNumber with metadata
+    // on pageNumber + 1 — always include both edge neighbors in candidates!
+    final prevPageBatches = _batches
+        .where((b) => _resolvePdfPageForBatch(b) == pageNumber - 1)
+        .toList();
+    final prevPageTail = prevPageBatches.length > 2
+        ? prevPageBatches.sublist(prevPageBatches.length - 2)
+        : prevPageBatches;
+    final nextPageBatches = _batches
+        .where((b) => _resolvePdfPageForBatch(b) == pageNumber + 1)
+        .toList();
+    final nextPageHead = nextPageBatches.length > 2
+        ? nextPageBatches.sublist(0, 2)
+        : nextPageBatches;
     final nearPage = _batches
         .where((b) => (_resolvePdfPageForBatch(b) - pageNumber).abs() <= 1)
         .toList();
     final candidates = onSamePage.isNotEmpty
-        ? onSamePage
+        ? [...prevPageTail, ...onSamePage, ...nextPageHead]
         : (nearPage.isNotEmpty ? nearPage : _batches);
 
-    AudioBatchRecord bestBatch = candidates.first;
+    AudioBatchRecord bestBatch = onSamePage.isNotEmpty
+        ? onSamePage.first
+        : candidates.first;
     if (queryTokens.isNotEmpty) {
       var bestScore = -1;
       for (final b in candidates) {
-        final batchTokens = b.fullText
+        final orderedBatchTokens = b.fullText
             .split(RegExp(r'\s+'))
             .map(_normTapToken)
             .where((t) => t.isNotEmpty)
-            .toSet();
-        if (batchTokens.isEmpty) continue;
+            .toList();
+        if (orderedBatchTokens.isEmpty) continue;
+        final batchTokens = orderedBatchTokens.toSet();
         var score = 0;
         for (final qt in queryTokens) {
           if (batchTokens.contains(qt)) {
             score += qt.length >= 4 ? 3 : 1;
+          }
+        }
+        // Contiguous bigram bonus strongly disambiguates cross-page tails from
+        // incidental word matches on the same page.
+        for (var i = 0; i + 1 < queryTokens.length; i++) {
+          final a = queryTokens[i];
+          final next = queryTokens[i + 1];
+          for (var j = 0; j + 1 < orderedBatchTokens.length; j++) {
+            if (orderedBatchTokens[j] == a && orderedBatchTokens[j + 1] == next) {
+              score += 5;
+              break;
+            }
           }
         }
         if (_resolvePdfPageForBatch(b) == pageNumber) {
@@ -2829,6 +2863,47 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  void _ensureWordMetricsCache() {
+    if (identical(_wordCacheBatchesRef, _batches)) return;
+    _wordCacheBatchesRef = _batches;
+    final counts = List<int>.filled(_batches.length, 0);
+    final prefixes = List<int>.filled(_batches.length, 0);
+    var running = 0;
+    for (var i = 0; i < _batches.length; i++) {
+      prefixes[i] = running;
+      final text = _batches[i].fullText.trim();
+      final wc = text.isEmpty ? 1 : text.split(RegExp(r'\s+')).length;
+      counts[i] = wc;
+      running += wc;
+    }
+    _wordCounts = counts;
+    _wordPrefixSums = prefixes;
+    _totalBookWords = running > 0 ? running : 1;
+  }
+
+  double _computeWordLevelProgressPercent(AudioPlayer player, double posSec) {
+    if (_batches.isEmpty) return 0.0;
+    _ensureWordMetricsCache();
+    final activeIdx = _resolveActiveBatchIndex(player, player.currentIndex);
+    final furthestIdx = _furthestBatchIndex.clamp(0, _batches.length - 1);
+
+    final int wordsRead;
+    if (activeIdx >= 0 &&
+        activeIdx < _batches.length &&
+        activeIdx >= furthestIdx) {
+      final batch = _batches[activeIdx];
+      final spoken = _resolveActiveSpokenWords(batch, posSec);
+      final batchWords = _wordCounts[activeIdx];
+      final inBatch = spoken.words.isEmpty
+          ? 0
+          : (spoken.activeWordIdx + 1).clamp(1, batchWords);
+      wordsRead = _wordPrefixSums[activeIdx] + inBatch;
+    } else {
+      wordsRead = _wordPrefixSums[furthestIdx] + _wordCounts[furthestIdx];
+    }
+    return ((wordsRead / _totalBookWords) * 100.0).clamp(0.0, 100.0);
+  }
+
   Widget _buildCompactControls(BuildContext context, AudioPlayer player) {
     final colorScheme = Theme.of(context).colorScheme;
     return DecoratedBox(
@@ -2883,7 +2958,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                           if (_batches.isNotEmpty)
                             Text(
-                              '${(((_furthestBatchIndex + 1) / _batches.length) * 100).round()}% leído',
+                              '${_computeWordLevelProgressPercent(player, currentMs / 1000.0).toStringAsFixed(1)}% leído',
                               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: colorScheme.primary,
                                 fontWeight: FontWeight.w600,

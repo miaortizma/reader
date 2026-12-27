@@ -49,6 +49,7 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
   PdfPageWordLayout? _wordLayout;
   int _pageCount = 0;
   int? _manualPageOverride;
+  int? _spilloverPageNumber;
   bool? _fitWidthOverride;
   bool _loading = true;
   String? _error;
@@ -63,7 +64,8 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
   }
 
   int get _effectivePageNumber {
-    final raw = _manualPageOverride ?? widget.syncedPageNumber;
+    final raw =
+        _manualPageOverride ?? _spilloverPageNumber ?? widget.syncedPageNumber;
     if (_pageCount > 0) return raw.clamp(1, _pageCount);
     return raw < 1 ? 1 : raw;
   }
@@ -79,17 +81,23 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.pdfPath != widget.pdfPath) {
       _manualPageOverride = null;
+      _spilloverPageNumber = null;
       _pageCount = 0;
       unawaited(_loadPageCountAndRender());
     } else if (oldWidget.syncedPageNumber != widget.syncedPageNumber) {
       // Auto-sync back to the newly active batch's PDF page.
       _manualPageOverride = null;
+      _spilloverPageNumber = null;
       unawaited(_renderCurrentPage());
-    } else if (oldWidget.activeBatchIndex != widget.activeBatchIndex &&
-        _manualPageOverride != null) {
-      // Playback moved to another batch on the synced page; drop stale override.
+    } else if (oldWidget.activeBatchIndex != widget.activeBatchIndex) {
+      // Playback moved to another batch; drop any stale manual or spillover page.
+      final hadOverride =
+          _manualPageOverride != null || _spilloverPageNumber != null;
       _manualPageOverride = null;
-      unawaited(_renderCurrentPage());
+      _spilloverPageNumber = null;
+      if (hadOverride) {
+        unawaited(_renderCurrentPage());
+      }
     }
   }
 
@@ -111,6 +119,7 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
     if (mounted) {
       setState(() {
         _loading = true;
+        _wordLayout = null;
         _error = null;
       });
     }
@@ -274,6 +283,34 @@ class _PdfDebugPaneState extends State<PdfDebugPane> {
             activeWordIndex: widget.activeWordIndex,
           )
         : PdfKaraokeMatch.empty;
+
+    // Auto-flip mid-batch when a cross-page fragment spills from Page N -> N+1
+    // (or flip back to Page N if the user rewinds into the first half!).
+    if (_manualPageOverride == null && !_loading && _wordLayout != null) {
+      final canFlipNext = _pageCount <= 0 || page < _pageCount;
+      if (karaokeMatch.isActiveWordPastPageEnd && canFlipNext) {
+        final nextPage = page + 1;
+        if (_spilloverPageNumber != nextPage) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _manualPageOverride != null) return;
+            if (_spilloverPageNumber == nextPage) return;
+            setState(() => _spilloverPageNumber = nextPage);
+            unawaited(_renderCurrentPage());
+          });
+        }
+      } else if (_spilloverPageNumber != null &&
+          karaokeMatch.isActiveWordBeforePageStart &&
+          _spilloverPageNumber! > widget.syncedPageNumber) {
+        final prevPage = _spilloverPageNumber! - 1;
+        final nextSpill = prevPage <= widget.syncedPageNumber ? null : prevPage;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _manualPageOverride != null) return;
+          if (_spilloverPageNumber == nextSpill) return;
+          setState(() => _spilloverPageNumber = nextSpill);
+          unawaited(_renderCurrentPage());
+        });
+      }
+    }
 
     return Column(
       children: [

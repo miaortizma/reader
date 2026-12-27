@@ -2259,5 +2259,95 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'Flow 21: PdfDebugPane auto-flips mid-batch on cross-page fragment and highlights continuation on Page N+1',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeRenderer = _FakePdfPageRenderer(pageCount: 5);
+        final crossPageExtractor = _CrossPageWordLayoutExtractor();
+        const spoken = [
+          'The', 'expedition', 'crossed', 'the', 'frozen', 'river',
+          'while', 'bright', 'stars', 'vanished', 'behind', 'the', 'ridge.',
+        ];
+
+        Widget buildPane(int activeWord) => MaterialApp(
+          home: Scaffold(
+            body: PdfDebugPane(
+              pdfPath: '/tmp/cross.pdf',
+              syncedPageNumber: 2,
+              activeBatchIndex: 0,
+              renderer: fakeRenderer,
+              wordLayoutExtractor: crossPageExtractor,
+              spokenWords: spoken,
+              activeWordIndex: activeWord,
+              isFullPdfMode: true,
+            ),
+          ),
+        );
+
+        // Start on Page 2 reading word 2 ("crossed") -> stays on Page 2.
+        await tester.pumpWidget(buildPane(2));
+        await tester.pumpAndSettle();
+        expect(find.text('PDF Pág. 2/5'), findsOneWidget);
+
+        // Advance activeWordIndex to word 8 ("stars", on Page 3) within the SAME batch!
+        await tester.pumpWidget(buildPane(8));
+        await tester.pumpAndSettle();
+        expect(find.text('PDF Pág. 3/5'), findsOneWidget);
+
+        // Rewind activeWordIndex back to word 1 ("expedition", on Page 2) -> flips back to Page 2!
+        await tester.pumpWidget(buildPane(1));
+        await tester.pumpAndSettle();
+        expect(find.text('PDF Pág. 2/5'), findsOneWidget);
+      },
+    );
   });
+}
+
+class _CrossPageWordLayoutExtractor implements PdfWordLayoutExtractor {
+  @override
+  Future<PdfPageWordLayout?> extractPageWords(
+    String pdfPath, {
+    required int pageIndex,
+  }) async {
+    if (pageIndex == 1) {
+      // Page 2 (0-based 1) ends with first half of cross-page sentence.
+      return const PdfPageWordLayout(
+        pageIndex: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        words: [
+          PdfWordBox(text: 'The', normLeft: 0.1, normTop: 0.88, normWidth: 0.05, normHeight: 0.02),
+          PdfWordBox(text: 'expedition', normLeft: 0.16, normTop: 0.88, normWidth: 0.12, normHeight: 0.02),
+          PdfWordBox(text: 'crossed', normLeft: 0.29, normTop: 0.88, normWidth: 0.09, normHeight: 0.02),
+          PdfWordBox(text: 'the', normLeft: 0.39, normTop: 0.88, normWidth: 0.04, normHeight: 0.02),
+          PdfWordBox(text: 'frozen', normLeft: 0.44, normTop: 0.88, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'river', normLeft: 0.53, normTop: 0.88, normWidth: 0.07, normHeight: 0.02),
+        ],
+      );
+    }
+    if (pageIndex == 2) {
+      // Page 3 (0-based 2) starts with the continuation of the cross-page sentence.
+      return const PdfPageWordLayout(
+        pageIndex: 2,
+        pageWidth: 612,
+        pageHeight: 792,
+        words: [
+          PdfWordBox(text: 'while', normLeft: 0.1, normTop: 0.12, normWidth: 0.07, normHeight: 0.02),
+          PdfWordBox(text: 'bright', normLeft: 0.18, normTop: 0.12, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'stars', normLeft: 0.27, normTop: 0.12, normWidth: 0.07, normHeight: 0.02),
+          PdfWordBox(text: 'vanished', normLeft: 0.35, normTop: 0.12, normWidth: 0.1, normHeight: 0.02),
+          PdfWordBox(text: 'behind', normLeft: 0.46, normTop: 0.12, normWidth: 0.08, normHeight: 0.02),
+          PdfWordBox(text: 'the', normLeft: 0.55, normTop: 0.12, normWidth: 0.04, normHeight: 0.02),
+          PdfWordBox(text: 'ridge.', normLeft: 0.60, normTop: 0.12, normWidth: 0.08, normHeight: 0.02),
+        ],
+      );
+    }
+    return null;
+  }
 }
