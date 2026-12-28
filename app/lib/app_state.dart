@@ -10,6 +10,7 @@ import 'core/auth/colab_auth_service.dart';
 import 'core/colab/colab_models.dart';
 import 'core/colab/mcp_client.dart';
 import 'core/colab/runtime_manager.dart';
+import 'core/illustrations/illustration_models.dart';
 import 'core/local_tts/kokoro_model_manager.dart';
 import 'core/local_tts/local_pdf_processor.dart';
 import 'core/local_tts/native_voice_recorder.dart';
@@ -21,6 +22,7 @@ import 'data/db/reader_database.dart';
 import 'data/models/book_models.dart';
 import 'services/audio_player_service.dart';
 import 'services/conversion_service.dart';
+import 'services/illustration_service.dart';
 
 enum AppThemeOption {
   system('system', 'Sistema'),
@@ -52,6 +54,7 @@ class ReaderAppState extends ChangeNotifier {
     VoiceRecorder? voiceRecorder,
     ConversionService? conversionService,
     AudioPlayerService? playerService,
+    IllustrationService? illustrationService,
     PdfPageRenderer? pdfPageRenderer,
     PdfWordLayoutExtractor? pdfWordLayoutExtractor,
   }) {
@@ -79,6 +82,8 @@ class ReaderAppState extends ChangeNotifier {
         );
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
+    this.illustrationService =
+        illustrationService ?? IllustrationService(db: this.db);
     this.pdfPageRenderer = pdfPageRenderer ?? NativePdfPageRenderer();
     this.pdfWordLayoutExtractor =
         pdfWordLayoutExtractor ?? SyncfusionPdfWordLayoutExtractor();
@@ -99,6 +104,7 @@ class ReaderAppState extends ChangeNotifier {
   late final VoiceRecorder voiceRecorder;
   late final ConversionService conversionService;
   late final AudioPlayerService playerService;
+  late final IllustrationService illustrationService;
   late final PdfPageRenderer pdfPageRenderer;
   late final PdfWordLayoutExtractor pdfWordLayoutExtractor;
 
@@ -117,6 +123,8 @@ class ReaderAppState extends ChangeNotifier {
   double readerFontSize = 20.0;
   bool readerUseSerif = true;
   bool keepScreenOnWhileReading = true;
+  bool illustrationsEnabled = true;
+  IllustrationStyle illustrationStyle = IllustrationStyle.woodcutEtching;
   bool localKokoroReady = false;
   bool isDownloadingLocalModel = false;
   String? localModelStatus;
@@ -161,6 +169,14 @@ class ReaderAppState extends ChangeNotifier {
       if (prefs.containsKey('keep_screen_on_reading')) {
         keepScreenOnWhileReading = prefs['keep_screen_on_reading'] == 'true';
       }
+      if (prefs.containsKey('illustrations_enabled')) {
+        illustrationsEnabled = prefs['illustrations_enabled'] == 'true';
+      }
+      if (prefs.containsKey('illustration_style')) {
+        illustrationStyle = IllustrationStyle.fromId(
+          prefs['illustration_style'],
+        );
+      }
       books = await db.listBooks();
       if (credentials != null) {
         await refreshActiveOwnedRuntimes();
@@ -183,6 +199,20 @@ class ReaderAppState extends ChangeNotifier {
     showResourceMonitor = value;
     _safeNotify();
     unawaited(_persistPref('show_resource_monitor', value.toString()));
+  }
+
+  void setIllustrationsEnabled(bool value) {
+    if (illustrationsEnabled == value) return;
+    illustrationsEnabled = value;
+    _safeNotify();
+    unawaited(_persistPref('illustrations_enabled', value.toString()));
+  }
+
+  void setIllustrationStyle(IllustrationStyle style) {
+    if (illustrationStyle == style) return;
+    illustrationStyle = style;
+    _safeNotify();
+    unawaited(_persistPref('illustration_style', style.id));
   }
 
   void setAppTheme(AppThemeOption theme) {
@@ -1024,6 +1054,7 @@ class ReaderAppState extends ChangeNotifier {
     _progressSub?.cancel();
     conversionService.dispose();
     playerService.dispose();
+    illustrationService.dispose();
     super.dispose();
   }
 }

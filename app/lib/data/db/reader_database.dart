@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../../core/colab/runtime_manager.dart';
+import '../../core/illustrations/illustration_models.dart';
 import '../models/book_models.dart';
 
 /// Local SQLite persistence for offline books, converted audio batches,
@@ -13,7 +14,7 @@ class ReaderDatabase implements OwnedRuntimeStore {
   ReaderDatabase({Database? database, this.dbPathOverride}) : _db = database;
 
   static const _dbName = 'reader_v1.db';
-  static const _dbVersion = 11;
+  static const _dbVersion = 12;
 
   Database? _db;
   final String? dbPathOverride;
@@ -66,6 +67,9 @@ class ReaderDatabase implements OwnedRuntimeStore {
         }
         if (oldVersion < 11) {
           await _ensureBatchAudioCacheTable(db);
+        }
+        if (oldVersion < 12) {
+          await _ensureIllustrationTables(db);
         }
       },
     );
@@ -168,6 +172,8 @@ class ReaderDatabase implements OwnedRuntimeStore {
       )
     ''');
 
+    await _ensureIllustrationTables(db);
+
     await db.execute('''
       CREATE TABLE IF NOT EXISTS batch_audio_cache (
         book_id TEXT NOT NULL,
@@ -238,6 +244,8 @@ class ReaderDatabase implements OwnedRuntimeStore {
         FOREIGN KEY (profile_id) REFERENCES voice_profiles(id) ON DELETE CASCADE
       )
     ''');
+
+    await _ensureIllustrationTables(db);
     _checkedVoiceTables = true;
   }
 
@@ -816,6 +824,8 @@ class ReaderDatabase implements OwnedRuntimeStore {
         FOREIGN KEY (profile_id) REFERENCES voice_profiles(id) ON DELETE CASCADE
       )
     ''');
+
+    await _ensureIllustrationTables(db);
   }
 
   Future<Map<String, String>> getAllPrefs() async {
@@ -987,6 +997,138 @@ class ReaderDatabase implements OwnedRuntimeStore {
       'voice_profiles',
       where: 'id = ?',
       whereArgs: [profileId],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // JIT Spoiler-Free Chapter Illustrations (DB v12)
+  // ---------------------------------------------------------------------------
+
+  static Future<void> _ensureIllustrationTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS chapter_illustration_plans (
+        book_id TEXT NOT NULL,
+        chapter_index INTEGER NOT NULL,
+        planned_count INTEGER NOT NULL DEFAULT 0,
+        planned_at TEXT NOT NULL,
+        PRIMARY KEY (book_id, chapter_index),
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS chapter_illustrations (
+        book_id TEXT NOT NULL,
+        chapter_index INTEGER NOT NULL,
+        batch_index INTEGER NOT NULL,
+        visual_score REAL NOT NULL DEFAULT 0,
+        scene_prompt TEXT NOT NULL DEFAULT '',
+        caption TEXT NOT NULL DEFAULT '',
+        style_id TEXT NOT NULL DEFAULT 'woodcut_etching',
+        status TEXT NOT NULL DEFAULT 'planned',
+        local_image_path TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (book_id, batch_index),
+        FOREIGN KEY (book_id) REFERENCES books(id) ON DELETE CASCADE
+      )
+    ''');
+  }
+
+  Future<bool> hasPlannedChapterIllustrations(
+    String bookId,
+    int chapterIndex,
+  ) async {
+    final db = await database;
+    await _ensureIllustrationTables(db);
+    final rows = await db.query(
+      'chapter_illustration_plans',
+      where: 'book_id = ? AND chapter_index = ?',
+      whereArgs: [bookId, chapterIndex],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<void> saveChapterIllustrationPlan({
+    required String bookId,
+    required int chapterIndex,
+    required List<BookIllustrationRecord> illustrations,
+  }) async {
+    final db = await database;
+    await _ensureIllustrationTables(db);
+    final batch = db.batch();
+    batch.insert(
+      'chapter_illustration_plans',
+      {
+        'book_id': bookId,
+        'chapter_index': chapterIndex,
+        'planned_count': illustrations.length,
+        'planned_at': DateTime.now().toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    for (final item in illustrations) {
+      batch.insert(
+        'chapter_illustrations',
+        item.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> upsertIllustration(BookIllustrationRecord record) async {
+    final db = await database;
+    await _ensureIllustrationTables(db);
+    await db.insert(
+      'chapter_illustrations',
+      record.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<BookIllustrationRecord>> listIllustrationsForBook(
+    String bookId,
+  ) async {
+    final db = await database;
+    await _ensureIllustrationTables(db);
+    final rows = await db.query(
+      'chapter_illustrations',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+      orderBy: 'batch_index ASC',
+    );
+    return rows.map(BookIllustrationRecord.fromMap).toList();
+  }
+
+  Future<List<BookIllustrationRecord>> listIllustrationsForChapter(
+    String bookId,
+    int chapterIndex,
+  ) async {
+    final db = await database;
+    await _ensureIllustrationTables(db);
+    final rows = await db.query(
+      'chapter_illustrations',
+      where: 'book_id = ? AND chapter_index = ?',
+      whereArgs: [bookId, chapterIndex],
+      orderBy: 'batch_index ASC',
+    );
+    return rows.map(BookIllustrationRecord.fromMap).toList();
+  }
+
+  Future<void> deleteIllustrationsForBook(String bookId) async {
+    final db = await database;
+    await _ensureIllustrationTables(db);
+    await db.delete(
+      'chapter_illustrations',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
+    );
+    await db.delete(
+      'chapter_illustration_plans',
+      where: 'book_id = ?',
+      whereArgs: [bookId],
     );
   }
 }

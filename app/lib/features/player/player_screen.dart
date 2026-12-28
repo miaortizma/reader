@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app_state.dart';
+import '../../core/illustrations/illustration_models.dart';
 import '../../core/local_tts/local_pdf_processor.dart';
 import '../../core/system/wakelock_coordinator.dart';
 import '../../data/models/book_models.dart';
@@ -76,6 +78,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   int _totalBookWords = 0;
   List<TocEntry> _tocEntries = const [];
   List<BookmarkRecord> _bookmarks = const [];
+  Map<int, BookIllustrationRecord> _illustrationsByBatch = {};
+  StreamSubscription<BookIllustrationRecord>? _illustrationSub;
+  int? _lastPlannedIllustrationChapter;
+  int? _lastJitIllustrationBatch;
   bool _loading = true;
   String? _error;
   double _speed = 1.0;
@@ -131,6 +137,17 @@ class _PlayerScreenState extends State<PlayerScreen>
     _speed = widget.appState.playerService.player.speed;
     WidgetsBinding.instance.addObserver(this);
     widget.appState.addListener(_onAppStateUpdate);
+    _illustrationSub = widget.appState.illustrationService.updatesStream.listen(
+      (record) {
+        if (!mounted || record.bookId != widget.book.id) return;
+        setState(() {
+          _illustrationsByBatch = {
+            ..._illustrationsByBatch,
+            record.batchIndex: record,
+          };
+        });
+      },
+    );
     _syncReaderWakelock(active: true);
     _initPlayer();
   }
@@ -171,6 +188,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void dispose() {
     _syncReaderWakelock(active: false);
+    _illustrationSub?.cancel();
     _sleepTimer?.cancel();
     _searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -291,6 +309,37 @@ class _PlayerScreenState extends State<PlayerScreen>
                       setSheetState(() {});
                     },
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Ilustraciones del libro (0–3/capítulo)'),
+                    subtitle: const Text(
+                      'Genera láminas solo después de leer momentos visuales (sin spoilers).',
+                    ),
+                    value: widget.appState.illustrationsEnabled,
+                    onChanged: (v) {
+                      widget.appState.setIllustrationsEnabled(v);
+                      setSheetState(() {});
+                    },
+                  ),
+                  if (widget.appState.illustrationsEnabled) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final style in IllustrationStyle.values)
+                          ChoiceChip(
+                            label: Text(style.label),
+                            selected:
+                                widget.appState.illustrationStyle == style,
+                            onSelected: (_) {
+                              widget.appState.setIllustrationStyle(style);
+                              setSheetState(() {});
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   const Text('Temporizador de apagado'),
                   const SizedBox(height: 8),
@@ -906,6 +955,11 @@ class _PlayerScreenState extends State<PlayerScreen>
           await widget.appState.db.getBook(widget.book.id) ?? widget.book;
       _furthestBatchIndex = freshBook.furthestBatchIndex;
       _bookmarks = await widget.appState.listBookmarksForBook(widget.book.id);
+      final savedIllustrations = await widget.appState.db
+          .listIllustrationsForBook(widget.book.id);
+      _illustrationsByBatch = {
+        for (final item in savedIllustrations) item.batchIndex: item,
+      };
       final outline = await widget.appState.ensureBookOutline(freshBook);
       _batches = outline.batches;
       _tocEntries = outline.tocEntries;
@@ -1873,6 +1927,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           _furthestBatchIndex = activeBatchIndex;
         }
         _scrollToActiveIfNeeded(activeBatchIndex);
+        _scheduleChapterIllustrationsIfNeeded(current);
 
         final safeAnchor = _anchorListIndex.clamp(0, _batches.length - 1);
         final beforeCount = safeAnchor;
@@ -1950,6 +2005,14 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                         ),
                       ),
+                    ),
+                  if (widget.appState.illustrationsEnabled)
+                    ..._buildInlineBookplateIfReady(
+                      context,
+                      batch: batch,
+                      completedBoundary: _furthestBatchIndex > activeBatchIndex
+                          ? _furthestBatchIndex
+                          : activeBatchIndex,
                     ),
                 ],
               ),
@@ -3046,6 +3109,218 @@ class _PlayerScreenState extends State<PlayerScreen>
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  void _scheduleChapterIllustrationsIfNeeded(AudioBatchRecord activeBatch) {
+    if (!widget.appState.illustrationsEnabled || _batches.isEmpty) return;
+
+    final chapterIndex = activeBatch.chapterIndex;
+    final activeBatchIndex = activeBatch.batchIndex;
+    final needsPlan = _lastPlannedIllustrationChapter != chapterIndex;
+    final needsJit = _lastJitIllustrationBatch != activeBatchIndex;
+    if (!needsPlan && !needsJit) return;
+
+    _lastPlannedIllustrationChapter = chapterIndex;
+    _lastJitIllustrationBatch = activeBatchIndex;
+
+    final chapterBatches = _batches
+        .where((b) => b.chapterIndex == chapterIndex)
+        .toList();
+
+    unawaited(
+      Future<void>(() async {
+        if (needsPlan) {
+          final planned = await widget.appState.illustrationService
+              .ensureChapterPlanned(
+                bookId: widget.book.id,
+                chapterIndex: chapterIndex,
+                chapterBatches: chapterBatches,
+                style: widget.appState.illustrationStyle,
+              );
+          if (mounted && planned.isNotEmpty) {
+            setState(() {
+              final next = Map<int, BookIllustrationRecord>.of(
+                _illustrationsByBatch,
+              );
+              for (final item in planned) {
+                next.putIfAbsent(item.batchIndex, () => item);
+              }
+              _illustrationsByBatch = next;
+            });
+          }
+        }
+        await widget.appState.illustrationService.triggerJitForProgress(
+          bookId: widget.book.id,
+          chapterIndex: chapterIndex,
+          activeBatchIndex: activeBatchIndex,
+          furthestBatchIndex: _furthestBatchIndex,
+        );
+      }),
+    );
+  }
+
+  List<Widget> _buildInlineBookplateIfReady(
+    BuildContext context, {
+    required AudioBatchRecord batch,
+    required int completedBoundary,
+  }) {
+    final item = _illustrationsByBatch[batch.batchIndex];
+    if (item == null) return const [];
+    // Double-enforce zero spoilers: never reveal an illustration for a batch
+    // the reader has not finished passing yet.
+    if (batch.batchIndex >= completedBoundary) return const [];
+    if (item.status == IllustrationStatus.hidden ||
+        item.status == IllustrationStatus.planned ||
+        item.status == IllustrationStatus.error) {
+      return const [];
+    }
+
+    final colorScheme = Theme.of(context).colorScheme;
+    if (item.status == IllustrationStatus.generating) {
+      return [
+        Container(
+          key: ValueKey('bookplate_generating_${batch.batchIndex}'),
+          margin: const EdgeInsets.fromLTRB(10, 2, 10, 14),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+            ),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: colorScheme.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Ilustrando este momento…',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ];
+    }
+
+    final imgPath = item.localImagePath;
+    if (imgPath == null || !File(imgPath).existsSync()) return const [];
+
+    return [
+      Container(
+        key: ValueKey('bookplate_done_${batch.batchIndex}'),
+        margin: const EdgeInsets.fromLTRB(10, 4, 10, 18),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            GestureDetector(
+              onTap: () => _showBookplateLightbox(context, item, imgPath),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: AspectRatio(
+                  aspectRatio: 1.0,
+                  child: Image.file(
+                    File(imgPath),
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Text(
+                    item.caption,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontStyle: FontStyle.italic,
+                      fontFamily: _useSerif ? 'serif' : null,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Ocultar ilustración',
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 18,
+                  onPressed: () => unawaited(
+                    widget.appState.illustrationService.hideIllustration(item),
+                  ),
+                  icon: const Icon(Icons.visibility_off_outlined),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  void _showBookplateLightbox(
+    BuildContext context,
+    BookIllustrationRecord item,
+    String imgPath,
+  ) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InteractiveViewer(
+              minScale: 1.0,
+              maxScale: 3.5,
+              child: Image.file(File(imgPath), fit: BoxFit.contain),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      item.caption,
+                      style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        fontStyle: FontStyle.italic,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('Cerrar'),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

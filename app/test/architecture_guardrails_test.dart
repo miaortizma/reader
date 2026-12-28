@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reader/core/illustrations/illustration_models.dart';
 import 'package:reader/core/local_tts/pocket_model_manager.dart';
 
 /// Deterministic architectural guardrails ("turn every recurring bug or
@@ -105,6 +106,7 @@ void main() {
           'CC0-1.0',
           'CC-BY-4.0',
           'BSD-3-Clause',
+          'CreativeML-OpenRAIL-M',
           'NeuTTS-Open-1.1',
         };
         for (final variant in PocketModelVariant.values) {
@@ -118,6 +120,19 @@ void main() {
             variant.weightsLicense.toUpperCase().contains('NC'),
             isFalse,
             reason: 'Non-commercial (NC) weights are strictly forbidden.',
+          );
+        }
+        for (final imgModel in IllustrationModelVariant.values) {
+          expect(
+            commercialAllowlist.contains(imgModel.weightsLicense),
+            isTrue,
+            reason:
+                'Image model "${imgModel.id}" declares weightsLicense="${imgModel.weightsLicense}" which is NOT on the commercial-safe allowlist.',
+          );
+          expect(
+            imgModel.weightsLicense.toUpperCase().contains('NC'),
+            isFalse,
+            reason: 'Non-commercial (NC) image weights are strictly forbidden.',
           );
         }
 
