@@ -10,6 +10,7 @@ import 'core/auth/colab_auth_service.dart';
 import 'core/colab/colab_models.dart';
 import 'core/colab/mcp_client.dart';
 import 'core/colab/runtime_manager.dart';
+import 'core/illustrations/illustration_model_manager.dart';
 import 'core/illustrations/illustration_models.dart';
 import 'core/local_tts/kokoro_model_manager.dart';
 import 'core/local_tts/local_pdf_processor.dart';
@@ -54,6 +55,7 @@ class ReaderAppState extends ChangeNotifier {
     VoiceRecorder? voiceRecorder,
     ConversionService? conversionService,
     AudioPlayerService? playerService,
+    IllustrationModelManager? illustrationModelManager,
     IllustrationService? illustrationService,
     PdfPageRenderer? pdfPageRenderer,
     PdfWordLayoutExtractor? pdfWordLayoutExtractor,
@@ -82,8 +84,14 @@ class ReaderAppState extends ChangeNotifier {
         );
     this.playerService =
         playerService ?? AudioPlayerService(db: this.db);
+    this.illustrationModelManager =
+        illustrationModelManager ?? IllustrationModelManager();
     this.illustrationService =
-        illustrationService ?? IllustrationService(db: this.db);
+        illustrationService ??
+        IllustrationService(
+          db: this.db,
+          modelManager: this.illustrationModelManager,
+        );
     this.pdfPageRenderer = pdfPageRenderer ?? NativePdfPageRenderer();
     this.pdfWordLayoutExtractor =
         pdfWordLayoutExtractor ?? SyncfusionPdfWordLayoutExtractor();
@@ -104,6 +112,7 @@ class ReaderAppState extends ChangeNotifier {
   late final VoiceRecorder voiceRecorder;
   late final ConversionService conversionService;
   late final AudioPlayerService playerService;
+  late final IllustrationModelManager illustrationModelManager;
   late final IllustrationService illustrationService;
   late final PdfPageRenderer pdfPageRenderer;
   late final PdfWordLayoutExtractor pdfWordLayoutExtractor;
@@ -125,6 +134,10 @@ class ReaderAppState extends ChangeNotifier {
   bool keepScreenOnWhileReading = true;
   bool illustrationsEnabled = true;
   IllustrationStyle illustrationStyle = IllustrationStyle.woodcutEtching;
+  bool illustrationModelReady = false;
+  bool isDownloadingIllustrationModel = false;
+  String? illustrationModelStatus;
+  double? illustrationModelProgress;
   bool localKokoroReady = false;
   bool isDownloadingLocalModel = false;
   String? localModelStatus;
@@ -149,6 +162,7 @@ class ReaderAppState extends ChangeNotifier {
       authConfig = await authService.loadConfig();
       credentials = await authService.loadCredentials();
       localKokoroReady = await kokoroModelManager.isModelReady();
+      illustrationModelReady = await illustrationModelManager.isModelReady();
       final prefs = await db.getAllPrefs();
       pocketModelVariant = PocketModelVariant.fromId(
         prefs['pocket_model_variant'],
@@ -213,6 +227,40 @@ class ReaderAppState extends ChangeNotifier {
     illustrationStyle = style;
     _safeNotify();
     unawaited(_persistPref('illustration_style', style.id));
+  }
+
+  Future<void> downloadIllustrationModel([
+    IllustrationModelVariant variant = IllustrationModelVariant.tinySdOpenRail,
+  ]) async {
+    if (isDownloadingIllustrationModel) return;
+    isDownloadingIllustrationModel = true;
+    illustrationModelStatus = 'Iniciando descarga ${variant.label}...';
+    illustrationModelProgress = 0.0;
+    _safeNotify();
+    try {
+      await illustrationModelManager.ensureModelReady(
+        variant: variant,
+        onProgress: (status, progress) {
+          illustrationModelStatus = status;
+          illustrationModelProgress = progress;
+          _safeNotify();
+        },
+      );
+      illustrationModelReady = true;
+    } finally {
+      isDownloadingIllustrationModel = false;
+      _safeNotify();
+    }
+  }
+
+  Future<void> deleteIllustrationModel([
+    IllustrationModelVariant variant = IllustrationModelVariant.tinySdOpenRail,
+  ]) async {
+    await illustrationModelManager.deleteModel(variant);
+    illustrationModelReady = false;
+    illustrationModelStatus = null;
+    illustrationModelProgress = null;
+    _safeNotify();
   }
 
   void setAppTheme(AppThemeOption theme) {

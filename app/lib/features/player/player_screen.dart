@@ -339,6 +339,73 @@ class _PlayerScreenState extends State<PlayerScreen>
                           ),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    AnimatedBuilder(
+                      animation: widget.appState,
+                      builder: (context, _) {
+                        if (widget.appState.isDownloadingIllustrationModel) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              LinearProgressIndicator(
+                                value:
+                                    widget.appState.illustrationModelProgress,
+                              ),
+                              if (widget.appState.illustrationModelStatus !=
+                                  null) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  widget.appState.illustrationModelStatus!,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ],
+                          );
+                        }
+                        if (widget.appState.illustrationModelReady) {
+                          return Row(
+                            children: [
+                              Icon(
+                                Icons.offline_pin_outlined,
+                                size: 18,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              const Expanded(
+                                child: Text(
+                                  'Tiny-SD Bookplate listo offline',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () =>
+                                    widget.appState.deleteIllustrationModel(),
+                                child: const Text('Liberar'),
+                              ),
+                            ],
+                          );
+                        }
+                        return FilledButton.tonalIcon(
+                          onPressed: () async {
+                            try {
+                              await widget.appState.downloadIllustrationModel();
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx)
+                                  ..clearSnackBars()
+                                  ..showSnackBar(
+                                    SnackBar(content: Text('Error: $e')),
+                                  );
+                              }
+                            }
+                          },
+                          icon: const Icon(Icons.download, size: 18),
+                          label: const Text(
+                            'Descargar modelo offline (739 MB)',
+                          ),
+                        );
+                      },
+                    ),
                   ],
                   const SizedBox(height: 8),
                   const Text('Temporizador de apagado'),

@@ -19,6 +19,7 @@ class _FakeOnDeviceRenderer implements OnDeviceIllustrationRenderer {
 
   @override
   Future<String> renderBookplate({
+    required String modelPath,
     required String prompt,
     required String negativePrompt,
     required String outputPath,

@@ -43,7 +43,13 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("onnx", "bin", "txt", "fst")
+        noCompress += listOf("onnx", "bin", "txt", "fst", "gguf")
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
     }
 
     signingConfigs {

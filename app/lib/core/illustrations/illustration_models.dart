@@ -57,20 +57,26 @@ enum IllustrationStyle {
 enum IllustrationModelVariant {
   tinySdOpenRail(
     id: 'tiny_sd_openrail',
-    label: 'Tiny-SD Bookplate (512px · ~520 MB)',
+    label: 'Tiny-SD Bookplate Q4 (512px · 739 MB)',
     subtitle:
         'Modelo compacto destilado de SD 1.5 (CreativeML OpenRAIL-M, uso comercial permitido).',
     weightsLicense: 'CreativeML-OpenRAIL-M',
-    defaultSteps: 8,
+    fileName: 'segmind_tiny-sd-q4_K.gguf',
+    downloadUrl:
+        'https://huggingface.co/turingevo/tiny-sd-gguf/resolve/main/segmind_tiny-sd-q4_K.gguf',
+    defaultSteps: 10,
     resolution: 512,
   ),
   sd15LcmOpenRail(
-    id: 'sd15_lcm_openrail',
-    label: 'SD 1.5 + LCM Rápido (512px · ~850 MB)',
+    id: 'sd15_q4_openrail',
+    label: 'SD 1.5 Pruned Q4 (512px · 1.49 GB)',
     subtitle:
-        'Generación rápida en 4–6 pasos en GPU Vulkan (CreativeML OpenRAIL-M).',
+        'Stable Diffusion 1.5 completo cuantizado Q4_0 (CreativeML OpenRAIL-M).',
     weightsLicense: 'CreativeML-OpenRAIL-M',
-    defaultSteps: 6,
+    fileName: 'stable-diffusion-v1-5-pruned-emaonly-Q4_0.gguf',
+    downloadUrl:
+        'https://huggingface.co/second-state/stable-diffusion-v1-5-GGUF/resolve/main/stable-diffusion-v1-5-pruned-emaonly-Q4_0.gguf',
+    defaultSteps: 12,
     resolution: 512,
   );
 
@@ -79,6 +85,8 @@ enum IllustrationModelVariant {
     required this.label,
     required this.subtitle,
     required this.weightsLicense,
+    required this.fileName,
+    required this.downloadUrl,
     required this.defaultSteps,
     required this.resolution,
   });
@@ -89,6 +97,8 @@ enum IllustrationModelVariant {
 
   /// Explicit license of the pre-trained model weights (NOT just the code).
   final String weightsLicense;
+  final String fileName;
+  final String downloadUrl;
   final int defaultSteps;
   final int resolution;
 

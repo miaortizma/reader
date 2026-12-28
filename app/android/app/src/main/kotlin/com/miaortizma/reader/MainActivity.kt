@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : FlutterActivity() {
     private val pdfExecutor = Executors.newSingleThreadExecutor()
     private val recordExecutor = Executors.newSingleThreadExecutor()
+    private val sdExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val isRecording = AtomicBoolean(false)
@@ -48,6 +49,68 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         setupPdfRendererChannel(flutterEngine)
         setupVoiceRecorderChannel(flutterEngine)
+        setupSdNativeChannel(flutterEngine)
+    }
+
+    private fun setupSdNativeChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.miaortizma.reader/sd_native",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isAvailable" -> {
+                    result.success(SdNativeBridge.isSupported())
+                }
+
+                "renderBookplate" -> {
+                    val modelPath = call.argument<String>("modelPath") ?: ""
+                    val prompt = call.argument<String>("prompt") ?: ""
+                    val negativePrompt = call.argument<String>("negativePrompt") ?: ""
+                    val outputPath = call.argument<String>("outputPath") ?: ""
+                    val resolution = call.argument<Int>("resolution") ?: 512
+                    val steps = call.argument<Int>("steps") ?: 10
+                    val cfgScale = (call.argument<Number>("cfgScale") ?: 6.5).toFloat()
+                    val seed = (call.argument<Number>("seed") ?: 42L).toLong()
+                    val nThreads = (call.argument<Int>("nThreads") ?: 6).coerceIn(2, 8)
+
+                    if (modelPath.isEmpty() || prompt.isEmpty() || outputPath.isEmpty()) {
+                        result.error("INVALID_ARGS", "Missing modelPath, prompt, or outputPath", null)
+                        return@setMethodCallHandler
+                    }
+
+                    sdExecutor.execute {
+                        try {
+                            val savedPath = SdNativeBridge.generatePng(
+                                modelPath = modelPath,
+                                prompt = prompt,
+                                negativePrompt = negativePrompt,
+                                outputPath = outputPath,
+                                width = resolution,
+                                height = resolution,
+                                steps = steps,
+                                cfgScale = cfgScale,
+                                seed = seed,
+                                nThreads = nThreads,
+                            )
+                            mainHandler.post { result.success(savedPath) }
+                        } catch (e: Throwable) {
+                            mainHandler.post {
+                                result.error("SD_RENDER_ERROR", e.message ?: e.toString(), null)
+                            }
+                        }
+                    }
+                }
+
+                "release" -> {
+                    sdExecutor.execute {
+                        SdNativeBridge.nativeRelease()
+                        mainHandler.post { result.success(null) }
+                    }
+                }
+
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun setupVoiceRecorderChannel(flutterEngine: FlutterEngine) {

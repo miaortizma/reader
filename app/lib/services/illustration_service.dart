@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/illustrations/chapter_illustration_planner.dart';
+import '../core/illustrations/illustration_model_manager.dart';
 import '../core/illustrations/illustration_models.dart';
 import '../data/db/reader_database.dart';
 import '../data/models/book_models.dart';
@@ -17,6 +18,7 @@ abstract class OnDeviceIllustrationRenderer {
 
   /// Renders a 512×512 bookplate PNG to [outputPath] and returns [outputPath].
   Future<String> renderBookplate({
+    required String modelPath,
     required String prompt,
     required String negativePrompt,
     required String outputPath,
@@ -26,8 +28,7 @@ abstract class OnDeviceIllustrationRenderer {
 }
 
 /// Default Android native `MethodChannel` bridge for `stable-diffusion.cpp`
-/// (Vulkan GPU / CPU). Gracefully reports `isAvailable() == false` when the
-/// native diffusion library or model weights have not been installed yet.
+/// (MIT) running commercial GGUF checkpoints locally on `arm64-v8a`.
 class NativeStableDiffusionRenderer implements OnDeviceIllustrationRenderer {
   static const MethodChannel _channel = MethodChannel(
     'com.miaortizma.reader/sd_native',
@@ -47,6 +48,7 @@ class NativeStableDiffusionRenderer implements OnDeviceIllustrationRenderer {
 
   @override
   Future<String> renderBookplate({
+    required String modelPath,
     required String prompt,
     required String negativePrompt,
     required String outputPath,
@@ -54,13 +56,16 @@ class NativeStableDiffusionRenderer implements OnDeviceIllustrationRenderer {
     required int seed,
   }) async {
     final result = await _channel.invokeMethod<String>('renderBookplate', {
+      'modelPath': modelPath,
       'prompt': prompt,
       'negativePrompt': negativePrompt,
       'outputPath': outputPath,
       'modelId': model.id,
       'steps': model.defaultSteps,
       'resolution': model.resolution,
+      'cfgScale': 6.5,
       'seed': seed,
+      'nThreads': 6,
     });
     if (result == null || result.isEmpty) {
       throw StateError('El motor de ilustración local no devolvió una imagen.');
@@ -76,12 +81,17 @@ class IllustrationService {
   IllustrationService({
     required this.db,
     OnDeviceIllustrationRenderer? renderer,
+    IllustrationModelManager? modelManager,
     Future<Directory> Function()? docsDirProvider,
   }) : _renderer = renderer ?? NativeStableDiffusionRenderer(),
+       _modelManager = modelManager ?? IllustrationModelManager(),
+       _usesCustomRenderer = renderer != null,
        _docsDirProvider = docsDirProvider ?? getApplicationDocumentsDirectory;
 
   final ReaderDatabase db;
   final OnDeviceIllustrationRenderer _renderer;
+  final IllustrationModelManager _modelManager;
+  final bool _usesCustomRenderer;
   final Future<Directory> Function() _docsDirProvider;
 
   final _updatesController =
@@ -165,6 +175,9 @@ class IllustrationService {
     if (!await _renderer.isAvailable()) {
       return;
     }
+    if (!_usesCustomRenderer && !await _modelManager.isModelReady(model)) {
+      return;
+    }
 
     for (final item in due) {
       unawaited(_renderSingle(item, model: model));
@@ -200,7 +213,11 @@ class IllustrationService {
       final style = IllustrationStyle.fromId(item.styleId);
       final seed = (item.bookId.hashCode ^ (item.batchIndex * 2654435761)) &
           0x7FFFFFFF;
+      final modelPath = _usesCustomRenderer
+          ? ''
+          : await _modelManager.resolveModelPath(model);
       final savedPath = await _renderer.renderBookplate(
+        modelPath: modelPath,
         prompt: item.scenePrompt,
         negativePrompt: style.negativePrompt,
         outputPath: outPath,
