@@ -228,15 +228,20 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _showReadingComfortSheet() {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
+          final maxHeight = MediaQuery.of(ctx).size.height * 0.82;
           return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                   Text(
                     'Confort de lectura',
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
@@ -426,6 +431,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ],
                   ),
                 ],
+                ),
               ),
             ),
           );
