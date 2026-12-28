@@ -6,9 +6,11 @@ import 'package:reader/core/local_tts/english_phonemizer.dart';
 import 'package:reader/core/local_tts/local_kokoro_tts_service.dart';
 import 'package:reader/core/local_tts/local_pdf_processor.dart';
 import 'package:reader/core/local_tts/local_pocket_tts_service.dart';
+import 'package:reader/core/local_tts/local_zipvoice_tts_service.dart';
 import 'package:reader/core/local_tts/pocket_model_manager.dart';
 import 'package:reader/core/local_tts/spanish_phonemizer.dart';
 import 'package:reader/core/local_tts/wav_utils.dart';
+import 'package:reader/core/local_tts/zipvoice_lexicon_builder.dart';
 import 'package:reader/core/pdf/pdf_word_layout.dart';
 import 'package:reader/core/system/device_resource_monitor.dart';
 import 'package:reader/core/system/wakelock_coordinator.dart';
@@ -898,6 +900,93 @@ void main() {
       expect(res.tocEntries[1].startBatchIndex, 1);
       expect(res.tocEntries[1].endBatchIndex, 2);
       expect(res.tocEntries[2].startBatchIndex, 3);
+    });
+  });
+
+  group('ZipVoice ONNX integration', () {
+    test('converts Misaki IPA to space-separated ZipVoice tokens.txt IPA', () {
+      const valid = {
+        'e', 'ɪ', 'a', 'o', 'ʊ', 'ɔ', 'ə', 'ɾ', 'd', 'ʒ', 't', 'ʃ', 'ɡ',
+        'ˈ', 'ˌ', 'ː', 'h', 'n', 'k', 's', 'f', 'l', 'i',
+      };
+      // Diphthongs + stress + affricates + flap + ASCII g -> IPA ɡ
+      expect(
+        ZipVoiceLexiconBuilder.convertMisakiToZipVoiceTokens('təˈdA', valid),
+        't ə ˈ d e ɪ',
+      );
+      expect(
+        ZipVoiceLexiconBuilder.convertMisakiToZipVoiceTokens('ʧˈif', valid),
+        't ʃ ˈ i f',
+      );
+      expect(
+        ZipVoiceLexiconBuilder.convertMisakiToZipVoiceTokens('gˈOɪŋ', valid),
+        'ɡ ˈ o ʊ ɪ', // ŋ filtered out because not in `valid`
+      );
+      expect(
+        ZipVoiceLexiconBuilder.convertMisakiToZipVoiceTokens('lˈATᵊ', valid),
+        'l ˈ e ɪ ɾ ə',
+      );
+    });
+
+    test('builds ZipVoice lexicon file with core contractions', () {
+      final tmpDir = Directory.systemTemp.createTempSync('zipvoice_lex_test_');
+      try {
+        final tokensFile = File('${tmpDir.path}/tokens.txt')
+          ..writeAsStringSync(
+            '_\t0\na\t1\nd\t2\ne\t3\nf\t4\nh\t5\ni\t6\nk\t7\nl\t8\nm\t9\n'
+            'n\t10\no\t11\ns\t12\nt\t13\nv\t14\nw\t15\nz\t16\næ\t17\nð\t18\n'
+            'ɑ\t19\nɔ\t20\nə\t21\nɛ\t22\nɜ\t23\nɡ\t24\nɪ\t25\nɹ\t26\nʃ\t27\n'
+            'ʊ\t28\nʌ\t29\nˈ\t30\n',
+          );
+        final misakiFile = File('${tmpDir.path}/lexicon-us-en.txt')
+          ..writeAsStringSync('today tədˈA\nchief ʧˈif\n');
+        final outFile = File('${tmpDir.path}/lexicon_en.txt');
+
+        final count = ZipVoiceLexiconBuilder.buildLexiconFile(
+          tokensPath: tokensFile.path,
+          sourceMisakiLexiconPath: misakiFile.path,
+          outputLexiconPath: outFile.path,
+        );
+
+        expect(count, greaterThanOrEqualTo(30));
+        final content = outFile.readAsStringSync();
+        expect(content, contains('today t ə d ˈ e ɪ'));
+        expect(content, contains('chief t ʃ ˈ i f'));
+        expect(content, contains("don't d ˈ o ʊ n t"));
+        expect(content, contains("isn't ˈ ɪ z ə n t"));
+      } finally {
+        tmpDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('normalizes text and splits utterances for ZipVoice', () {
+      final prepared = ZipVoiceLexiconBuilder.prepareZipVoiceText(
+        'Dr. Smith said, "Pay \$50 in 2025!"',
+      );
+      expect(prepared, 'doctor smith said, pay fifty dollars in twenty twenty five!');
+
+      final utterances = LocalZipVoiceTtsService.prepareZipVoiceUtterances(
+        'The fleet chief said, "Please recite the entirety of your conversation. '
+        'Do not omit any details that you can recall. Every word may be important."',
+      );
+      expect(utterances, isNotEmpty);
+      expect(utterances.every((u) => !u.contains('"') && u == u.toLowerCase()), isTrue);
+    });
+
+    test('PocketModelVariant scopes ZipVoice strictly to English profiles', () {
+      final enVariants = PocketModelVariant.variantsForLanguage('en');
+      final esVariants = PocketModelVariant.variantsForLanguage('es');
+
+      expect(enVariants, contains(PocketModelVariant.zipvoiceDistillInt8En));
+      expect(esVariants, isNot(contains(PocketModelVariant.zipvoiceDistillInt8En)));
+      expect(
+        PocketModelVariant.resolveForLanguage('zipvoice_distill_int8_en', 'en'),
+        PocketModelVariant.zipvoiceDistillInt8En,
+      );
+      expect(
+        PocketModelVariant.resolveForLanguage('zipvoice_distill_int8_en', 'es'),
+        PocketModelVariant.kevinFp32Es,
+      );
     });
   });
 }

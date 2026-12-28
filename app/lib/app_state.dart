@@ -127,6 +127,8 @@ class ReaderAppState extends ChangeNotifier {
   Map<String, bool> pocketModelReady = {
     'sherpa_fp32_en': false,
     'sherpa_int8_en': false,
+    'zipvoice_distill_int8_en': false,
+    'kevin_fp32_es': false,
     'haex_es': false,
     'haex_en': false,
   };
@@ -266,6 +268,10 @@ class ReaderAppState extends ChangeNotifier {
       'sherpa_int8_en': await pocketModelManager.isModelReady(
         'en',
         variant: PocketModelVariant.sherpaInt8En,
+      ),
+      'zipvoice_distill_int8_en': await pocketModelManager.isModelReady(
+        'en',
+        variant: PocketModelVariant.zipvoiceDistillInt8En,
       ),
       'kevin_fp32_es': await pocketModelManager.isModelReady(
         'es',

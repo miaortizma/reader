@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app_state.dart';
 import '../../core/local_tts/pocket_model_manager.dart';
 import '../../core/local_tts/wav_utils.dart';
+import '../../core/local_tts/zipvoice_lexicon_builder.dart';
 import '../../data/models/book_models.dart';
 
 /// Phonetically balanced ~10–12s scripts designed so Pocket TTS extracts a
@@ -18,10 +19,7 @@ const Map<String, String> kVoiceCloningScripts = {
       'Hoy quiero escuchar mis libros con una voz cálida, clara y natural. '
       'El viento suave cruza las montañas mientras el río brilla bajo el sol de la tarde. '
       '¿No es increíble cómo cada historia cobra vida página tras página?',
-  'en':
-      'Today I want to hear my books read aloud in a warm, clear, and natural voice. '
-      'The autumn wind drifts through the quiet valley while bright stars gather above the ridge. '
-      'Isn\'t it amazing how every story comes alive page after page?',
+  'en': kDefaultEnglishVoiceScript,
 };
 
 /// Private on-device Voice Cloning studio: create voice profiles, record guided
