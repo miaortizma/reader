@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reader/core/local_tts/pocket_model_manager.dart';
 
 /// Deterministic architectural guardrails ("turn every recurring bug or
 /// boundary violation into an automated check, never just a prose note").
@@ -91,6 +92,57 @@ void main() {
           isEmpty,
           reason:
               'This repository uses Git SHA-256 object format; workflows must use `git clone`, not actions/checkout. Violations: $violations',
+        );
+      },
+    );
+
+    test(
+      'All bundled/downloadable TTS model weights must have verified commercial-safe licenses (no CC-BY-NC / CPML)',
+      () {
+        const commercialAllowlist = {
+          'MIT',
+          'Apache-2.0',
+          'CC0-1.0',
+          'CC-BY-4.0',
+          'BSD-3-Clause',
+          'NeuTTS-Open-1.1',
+        };
+        for (final variant in PocketModelVariant.values) {
+          expect(
+            commercialAllowlist.contains(variant.weightsLicense),
+            isTrue,
+            reason:
+                'Model "${variant.id}" declares weightsLicense="${variant.weightsLicense}" which is NOT on the commercial-safe allowlist ($commercialAllowlist). Verify the WEIGHTS license (not just code license) before adding any model.',
+          );
+          expect(
+            variant.weightsLicense.toUpperCase().contains('NC'),
+            isFalse,
+            reason: 'Non-commercial (NC) weights are strictly forbidden.',
+          );
+        }
+
+        // Also scan all Dart source files under app/lib/ for known non-commercial
+        // TTS weight identifiers so NC checkpoints cannot sneak in via raw URLs.
+        const bannedNcIdentifiers = [
+          'zipvoice',
+          'emilia',
+          'f5-spanish',
+          'xtts',
+        ];
+        final violations = <String>[];
+        for (final file in dartFilesUnder('')) {
+          final lower = file.readAsStringSync().toLowerCase();
+          for (final banned in bannedNcIdentifiers) {
+            if (lower.contains(banned)) {
+              violations.add('${file.path} (matched "$banned")');
+            }
+          }
+        }
+        expect(
+          violations,
+          isEmpty,
+          reason:
+              'Non-commercial TTS model references are forbidden in app/lib/. Violations: $violations',
         );
       },
     );

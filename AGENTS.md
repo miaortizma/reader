@@ -32,6 +32,7 @@ Read `docs/STATUS.md` at the start of every session.
 - **Spec-Driven Development:** Non-trivial features require a spec under `docs/specs/<NNN-feature>/spec.md` (`Specify -> Plan -> Tasks -> Implement`) before coding.
 - **Architectural boundaries:** `app/lib/core/` and `app/lib/data/` must never import UI (`features/`, `material_ui`). Background synthesis (`ConversionService`) must preserve playback checkpoints via `updateBookMetadataPreservingCheckpoint`.
 - **Security:** Never commit `*.jks`, `*.keystore`, `key.properties`, `scripts/run_dev.ps1`, `build/`, or `app/android/.kotlin/`.
+- **Commercial Model Licensing (HARD RULE):** Before recommending, downloading, or writing code for ANY ML/TTS model or voice asset, ALWAYS verify the **pre-trained weights license** (not just the repo code license) by reading its actual HuggingFace model card / `LICENSE` file. Never recommend or integrate non-commercial (`CC-BY-NC`, `CPML`, research-only, Emilia-derived NC) weights. Every model enum must declare `weightsLicense` on the commercial allowlist (enforced by `architecture_guardrails_test.dart`).
 
 ## Versioning (SemVer)
 - Current baseline is `v0.7.0` (never rewrite published tags).

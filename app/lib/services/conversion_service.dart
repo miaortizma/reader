@@ -14,7 +14,6 @@ import '../core/local_tts/kokoro_model_manager.dart';
 import '../core/local_tts/local_kokoro_tts_service.dart';
 import '../core/local_tts/local_pdf_processor.dart';
 import '../core/local_tts/local_pocket_tts_service.dart';
-import '../core/local_tts/local_zipvoice_tts_service.dart';
 import '../core/local_tts/pocket_model_manager.dart';
 import '../core/system/wakelock_coordinator.dart';
 import '../data/db/reader_database.dart';
@@ -52,7 +51,6 @@ class ConversionService {
     LocalKokoroTtsService? localKokoroService,
     PocketModelManager? pocketModelManager,
     LocalPocketTtsService? localPocketService,
-    LocalZipVoiceTtsService? localZipVoiceService,
     Future<String> Function(String assetPath)? assetLoader,
     Future<Directory> Function()? docsDirProvider,
   }) : _mcp = mcpClient,
@@ -60,8 +58,6 @@ class ConversionService {
        _localKokoroService = localKokoroService ?? LocalKokoroTtsService(),
        _pocketModelManager = pocketModelManager ?? PocketModelManager(),
        _localPocketService = localPocketService ?? LocalPocketTtsService(),
-       _localZipVoiceService =
-           localZipVoiceService ?? LocalZipVoiceTtsService(),
        _assetLoader = assetLoader ?? rootBundle.loadString,
        _docsDirProvider = docsDirProvider ?? getApplicationDocumentsDirectory;
 
@@ -72,7 +68,6 @@ class ConversionService {
   final LocalKokoroTtsService _localKokoroService;
   final PocketModelManager _pocketModelManager;
   final LocalPocketTtsService _localPocketService;
-  final LocalZipVoiceTtsService _localZipVoiceService;
   final Future<String> Function(String assetPath) _assetLoader;
   final Future<Directory> Function() _docsDirProvider;
 
@@ -614,19 +609,12 @@ tts_runner.synthesize_batch(
         ];
 
         final result = usesPocket
-            ? (pocketPaths!.isZipVoice
-                  ? await _localZipVoiceService.synthesizeBatch(
-                      modelPaths: pocketPaths,
-                      chunkTexts: chunkTexts,
-                      referenceWavPath: referenceWavPath!,
-                      outputWavPath: outWavPath,
-                    )
-                  : await _localPocketService.synthesizeBatch(
-                      modelPaths: pocketPaths,
-                      chunkTexts: chunkTexts,
-                      referenceWavPath: referenceWavPath!,
-                      outputWavPath: outWavPath,
-                    ))
+            ? await _localPocketService.synthesizeBatch(
+                modelPaths: pocketPaths!,
+                chunkTexts: chunkTexts,
+                referenceWavPath: referenceWavPath!,
+                outputWavPath: outWavPath,
+              )
             : await _localKokoroService.synthesizeBatch(
                 modelPaths: kokoroPaths!,
                 chunkTexts: chunkTexts,
@@ -771,7 +759,6 @@ print("<<<READER_JSON_END>>>")
   void dispose() {
     _localKokoroService.dispose();
     _localPocketService.dispose();
-    _localZipVoiceService.dispose();
     _progressController.close();
   }
 }
