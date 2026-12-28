@@ -35,8 +35,8 @@ android {
 
     defaultConfig {
         applicationId = "com.miaortizma.reader"
-        // flutter_appauth and flutter_secure_storage require minSdk >= 24.
-        minSdk = 24
+        // Android 9+ (API 28) provides posix_spawn required by stable-diffusion.cpp NDK builds.
+        minSdk = 28
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
